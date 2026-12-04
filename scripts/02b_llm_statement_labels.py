@@ -8,7 +8,7 @@ from matter.data.llm_labels import LLMLabeler
 
 p = parser(__doc__)
 p.add_argument("--model", default="Qwen/Qwen3-8B")
-p.add_argument("--batch-size", type=int, default=32)
+p.add_argument("--batch-size", type=int, default=8)
 a, cfg = setup(p)
 idx = pd.read_pickle(work_dir(cfg) / "index.pkl")
 S, _ = rule_labels(idx)

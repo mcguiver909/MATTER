@@ -251,11 +251,12 @@ scp 아이디@서버주소:~/matter/matter_results.tar.gz "C:\Users\강혜진\Do
 
 | 증상 | 해결 |
 |---|---|
-| `CUDA out of memory` | 다른 프로세스 확인 `nvidia-smi`. 02b는 `--batch-size 8`. 추출은 GPU당 프로세스 1개만. 03/04에서 나면 `S`에 `perception.sam3.offload_video_to_cpu=true` 추가 |
+| `CUDA out of memory` | 다른 프로세스 확인 `nvidia-smi`. 02b 기본 배치 8 (더 나면 `--batch-size 4`). 추출은 GPU당 프로세스 1개만. 03/04에서 나면 `S`에 `perception.sam3.offload_video_to_cpu=true` 추가 |
 | SAM 3.1 `403` / `gated` | HF에서 `facebook/sam3.1` 접근 승인 확인 → `hf auth login` 다시 |
 | `ModuleNotFoundError` | `conda activate matter` 를 안 한 것. 새 터미널마다 필요 |
 | `index.pkl` 없음 | 1·2단계(01_build_index)를 먼저 |
 | `frozen settings` 거부 | 전체 추출 후 설정을 바꾼 것. 되돌리거나 `--allow-change --note "이유"` |
 | SSH 끊김 | `tmux attach -t matter` |
 | 코드 수정본 받기 | `cd ~/matter && git pull` (이미 끝난 추출 결과는 그대로 남음) |
+| `No module named 'pkg_resources'` / `'einops'` 등 (sam3) | `pip install -r requirements.txt` 다시 (SAM 3 보조 패키지 목록 반영됨) |
 | `torch was replaced` | requirements 설치 중 torch가 바뀐 것. `env/setup.sh` 다시 실행 |

@@ -82,7 +82,7 @@ def to_statement_table(S_llm):
 class LLMLabeler:
     """Greedy decoding with a local instruct model (default Qwen/Qwen3-8B, Apache-2.0)."""
 
-    def __init__(self, repo: str = "Qwen/Qwen3-8B", batch_size: int = 32, max_new_tokens: int = 80):
+    def __init__(self, repo: str = "Qwen/Qwen3-8B", batch_size: int = 8, max_new_tokens: int = 80):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
         self.torch = torch

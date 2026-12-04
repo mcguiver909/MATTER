@@ -20,6 +20,7 @@ Plan §4.1 / A2:
 """
 from __future__ import annotations
 import time
+import re
 import numpy as np
 
 
@@ -70,10 +71,22 @@ class Sam3Tracker:
 
     # ------------------------------------------------------------------ helpers
     def _start(self, resource):
-        r = self.predictor.handle_request(dict(type="start_session", resource_path=resource,
-                                               offload_video_to_cpu=self.cfg.get("offload_video_to_cpu", True),
-                                               offload_state_to_cpu=self.cfg.get("offload_state_to_cpu", False)))
-        return r["session_id"]
+        """start_session; options the installed predictor does not accept are dropped (SAM 3.1 multiplex
+        init_state has no offload_state_to_cpu) and remembered for later sessions."""
+        req = dict(type="start_session", resource_path=resource,
+                   offload_video_to_cpu=self.cfg.get("offload_video_to_cpu", True),
+                   offload_state_to_cpu=self.cfg.get("offload_state_to_cpu", False))
+        for k in getattr(self, "_unsupported", set()):
+            req.pop(k, None)
+        while True:
+            try:
+                return self.predictor.handle_request(req)["session_id"]
+            except TypeError as e:
+                m = re.search(r"unexpected keyword argument '(\w+)'", str(e))
+                if not m or m.group(1) not in req or m.group(1) in ("type", "resource_path"):
+                    raise
+                self._unsupported = getattr(self, "_unsupported", set()) | {m.group(1)}
+                req.pop(m.group(1))
 
     def _propagate(self, sid, text, frame, direction="both", max_frames=None, downsample=4):
         P = self.predictor

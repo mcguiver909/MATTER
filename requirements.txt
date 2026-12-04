@@ -12,3 +12,4 @@ tqdm
 pytest>=8
 spacy>=3.7               # optional: caption nouns outside the lexicon
 accelerate>=1.0          # Qwen3 label extraction (device_map)
+setuptools<81            # SAM 3 imports pkg_resources, removed from newer setuptools
