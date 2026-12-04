@@ -95,6 +95,16 @@ class Sam3Tracker:
         self.torch = torch
 
     # ------------------------------------------------------------------ helpers
+    def _ctx(self):
+        """inference_mode + bfloat16 autocast, as in the official SAM 3 video examples (fp32 activations of the
+        detector + tracker over a whole clip do not fit a 24 GB card next to the other models)."""
+        import contextlib
+        st = contextlib.ExitStack()
+        st.enter_context(self.torch.inference_mode())
+        if self.cfg.get("autocast_bf16", True):
+            st.enter_context(self.torch.autocast(device_type="cuda", dtype=self.torch.bfloat16))
+        return st
+
     def _start(self, resource):
         """start_session; options the installed predictor does not accept are dropped (SAM 3.1 multiplex
         init_state has no offload_state_to_cpu) and remembered for later sessions."""
@@ -105,7 +115,8 @@ class Sam3Tracker:
             req.pop(k, None)
         while True:
             try:
-                return self.predictor.handle_request(req)["session_id"]
+                with self._ctx():
+                    return self.predictor.handle_request(req)["session_id"]
             except TypeError as e:
                 m = re.search(r"unexpected keyword argument '(\w+)'", str(e))
                 if not m or m.group(1) not in req or m.group(1) in ("type", "resource_path"):
@@ -115,13 +126,15 @@ class Sam3Tracker:
 
     def _propagate(self, sid, text, frame, direction="both", max_frames=None, downsample=4):
         P = self.predictor
-        P.handle_request(dict(type="add_prompt", session_id=sid, frame_index=int(frame), text=text))
         req = dict(type="propagate_in_video", session_id=sid, propagation_direction=direction,
                    start_frame_index=int(frame))
         if max_frames is not None:
             req["max_frame_num_to_track"] = int(max_frames)
         per = {}
-        for resp in P.handle_stream_request(req):
+        with self._ctx():
+            P.handle_request(dict(type="add_prompt", session_id=sid, frame_index=int(frame), text=text))
+            responses = list(self._stream(req))
+        for resp in responses:
             o = resp["outputs"]
             m = np.asarray(o["out_binary_masks"], dtype=bool)
             if m.ndim == 3 and downsample > 1:
@@ -132,6 +145,18 @@ class Sam3Tracker:
                 tracker_probs=np.asarray(o.get("out_tracker_probs", np.full(n, np.nan)), np.float32),
                 boxes=np.asarray(o["out_boxes_xywh"], np.float32), masks=m)
         return per
+
+    def _stream(self, req):
+        """Consume propagate_in_video inside the autocast context, moving every output to CPU right away so
+        per-frame masks do not accumulate on the GPU."""
+        for resp in self.predictor.handle_stream_request(req):
+            o = resp["outputs"]
+            out = {}
+            for k, v in o.items():
+                if hasattr(v, "detach"):
+                    v = v.detach().float().cpu().numpy() if v.dtype.is_floating_point else v.detach().cpu().numpy()
+                out[k] = v
+            yield dict(resp, outputs=out)
 
     # ------------------------------------------------------------------ main
     def track(self, video_path: str, prompts: list[str], n_frames: int, fps: float, downsample: int = 4) -> dict:

@@ -28,7 +28,8 @@ perception:
     use_fa3: false                            # FlashAttention-3 targets Hopper GPUs; keep off on RTX 3090
     max_num_objects: 16
     output_prob_thresh: 0.5
-    offload_video_to_cpu: false               # v3.15: frames stay on GPU (faster); set true if 03_first_run OOMs
+    offload_video_to_cpu: true                # frames kept in CPU memory (false OOMs on 24 GB with all models loaded)
+    autocast_bf16: true                       # bfloat16 autocast as in the official SAM 3 video examples
     max_prompts: 4                            # v3.15: caption object prompts per video (plan v3.14: 6) + tool prompts
     min_area_frac: 0.0005                     # extraction keeps masks >= 0.05% (sensitivity grid lower end)
     redetect_every_s: 1.0                     # v3.15 (v3.14: 0.5); 0 turns re-detection off

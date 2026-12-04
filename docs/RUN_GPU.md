@@ -251,7 +251,7 @@ scp 아이디@서버주소:~/matter/matter_results.tar.gz "C:\Users\강혜진\Do
 
 | 증상 | 해결 |
 |---|---|
-| `CUDA out of memory` | 다른 프로세스 확인 `nvidia-smi`. 02b 기본 배치 8 (더 나면 `--batch-size 4`). 추출은 GPU당 프로세스 1개만. 03/04에서 나면 `S`에 `perception.sam3.offload_video_to_cpu=true` 추가 |
+| `CUDA out of memory` | 다른 프로세스 확인 `nvidia-smi`. 02b 기본 배치 8 (더 나면 `--batch-size 4`). 추출은 GPU당 프로세스 1개만. 03/04에서 나면 `export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` 후 다시 |
 | SAM 3.1 `403` / `gated` | HF에서 `facebook/sam3.1` 접근 승인 확인 → `hf auth login` 다시 |
 | `ModuleNotFoundError` | `conda activate matter` 를 안 한 것. 새 터미널마다 필요 |
 | `index.pkl` 없음 | 1·2단계(01_build_index)를 먼저 |
