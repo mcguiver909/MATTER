@@ -42,7 +42,7 @@ Linux or WSL2 with an NVIDIA GPU (tested target: RTX 3090, 24 GB). MoGe-3 depend
 and macOS are not supported.
 
 ```bash
-git clone <this repo> matter && cd matter
+git clone https://github.com/mcguiver909/MATTER.git matter && cd matter
 bash env/setup.sh matter            # Python 3.12, torch 2.10 (CUDA 12.8), SAM 3 and MoGe at pinned commits
 conda activate matter
 hf auth login                       # SAM 3.1 weights are gated: request access on the model page first
