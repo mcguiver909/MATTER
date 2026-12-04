@@ -74,3 +74,31 @@ def test_scene_split_no_leak_and_dev_out_of_test():
     assert c["scene_leaks"] == 0 and c["dev_videos_in_test"] == 0
     frac = sp.groupby("split").size() / len(sp)
     assert abs(frac["test"] - 0.2) < 0.03
+
+
+def test_cap_hn_by_scene():
+    import pandas as pd
+    from matter.data.splits import cap_hn
+    rows = []
+    for s in range(100):
+        for k in range(3):
+            rows.append(dict(video_id=f"{s}_{k}", filename=f"f{s}_{k}", scene=f"s{s}",
+                             subset="HN" if k < 2 else "CN", split="train"))
+    v = pd.DataFrame(rows)
+    out = cap_hn(v, 50, seed=0, keep_filenames={"f99_0"})
+    hn = out[out.subset == "HN"]
+    assert 50 <= len(hn) <= 51
+    assert "s99" in set(hn.scene)                          # dev scene forced in
+    assert (out.subset == "CN").sum() == 100               # other subsets untouched
+    assert (out.groupby("scene").subset.apply(lambda x: {"HN", "HN_rest"} <= set(x))).sum() == 0
+    assert cap_hn(v, None).equals(v)
+
+
+def test_cap_subsets_zero_and_none():
+    import pandas as pd
+    from matter.data.splits import cap_subsets
+    v = pd.DataFrame([dict(video_id=f"{i}", filename=f"f{i}", scene=f"s{i // 2}", subset=sub, split="train")
+                      for i, sub in enumerate(["P_unk"] * 20 + ["CN"] * 20)])
+    out = cap_subsets(v, {"P_unk": 0, "CN": None}, 0, set())
+    assert (out.subset == "P_unk").sum() == 0 and (out.subset == "P_unk_rest").sum() == 20
+    assert (out.subset == "CN").sum() == 20

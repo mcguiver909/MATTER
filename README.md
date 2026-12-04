@@ -77,7 +77,7 @@ S="--set paths.videos=/data/physion_eval/videos paths.metadata=/data/physion_eva
 | 2 | `python scripts/02b_llm_statement_labels.py $S` | label each expert sentence (conservation? pattern? material?) with a local LLM |
 |   | `python scripts/02_labels_and_splits.py $S` | subsets P / P-unknown / P-out / HN / CN / U, 70/10/20 split by source scene |
 | 3 | `python scripts/04_extract.py $S --only configs/pilot16.txt`<br>`python scripts/12_pilot_cards.py $S` | pilot run: 16 videos, result cards per module |
-|   | `python scripts/04_extract.py $S --shard g --nshards 4` (one per GPU) | full extraction, about 8,000 videos (settings are frozen at the first full run) |
+|   | `python scripts/04_extract.py $S --shard g --nshards 4` (one per GPU) | full extraction, about 2,500 videos with the default `data.subset_max` caps (settings are frozen at the first full run) |
 |   | `python scripts/05b_resolve_p_unknown.py $S` | assign "material not stated" violations from the materials seen in the video |
 | 4 | `python scripts/06_calibrate.py $S` | thresholds from violation-free training videos, plus a per-combination sample-count table |
 | 5 | `python scripts/07_run_rules.py $S` | rule engines and baselines; τ_C and τ_video chosen on validation |

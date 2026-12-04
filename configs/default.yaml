@@ -11,6 +11,13 @@ paths:
 data:
   split_ratio: [0.7, 0.1, 0.2]                # train / val / test, by source scene
   seed: 0
+  subset_max:                                 # v3.15 time budget ("do not handle a large-scale problem"):
+    P: null                                   #   all ~1,100 conservation violations (positives are scarce)
+    P_unk: 0                                  #   "material not stated" violations skipped (~650)
+    HN: 600                                   #   other physics errors, sampled by source scene (of ~5,400)
+    CN: null                                  #   all ~820 clean videos (calibration needs them)
+                                              # rest -> subset <name>_rest, never extracted / trained / evaluated;
+                                              # remove this block for the full plan-v3.14 range (~8,000 videos)
   dev_video_lists:                            # pilot / dev videos: their whole scene goes to train/val
     - configs/pilot16.txt
 
@@ -21,17 +28,19 @@ perception:
     use_fa3: false                            # FlashAttention-3 targets Hopper GPUs; keep off on RTX 3090
     max_num_objects: 16
     output_prob_thresh: 0.5
-    offload_video_to_cpu: true
+    offload_video_to_cpu: false               # v3.15: frames stay on GPU (faster); set true if 03_first_run OOMs
+    max_prompts: 4                            # v3.15: caption object prompts per video (plan v3.14: 6) + tool prompts
     min_area_frac: 0.0005                     # extraction keeps masks >= 0.05% (sensitivity grid lower end)
-    redetect_every_s: 0.5                     # set to 0 if SAM 3.1 per-frame detection makes it redundant
-    start_frame: best                         # best-visible frame (pass 1) then track both ways; or 'first'
-    max_rechecks: 24                          # crop re-segmentations per video (vanish / appear windows)
+    redetect_every_s: 1.0                     # v3.15 (v3.14: 0.5); 0 turns re-detection off
+    redetect_horizon_s: 0.5                   # v3.15: each re-detection tracks 0.5 s (v3.14: 2 x interval)
+    start_frame: first                        # v3.15: one forward pass (v3.14: 'best' = 2 passes, both directions)
+    max_rechecks: 8                           # v3.15 (v3.14: 24) crop re-segmentations per video
   moge:
     repo: Ruicheng/moge-3-vitl
     refine_steps: 0                           # start without refinement; revisit after rigid validation
     fps: 4
     dense_window_s: 1.0                       # +/- around fast-change candidates at native fps
-    max_dense_frames: 120
+    max_dense_frames: 40                      # v3.15 (v3.14: 120)
     use_fp16: true
   raft:
     weights: raft_large

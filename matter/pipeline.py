@@ -106,7 +106,7 @@ def perceive(row, models: Models, cfg) -> dict:
     t0 = time.time()
     frames, times_all, fps, idx_all = read_frames(row["video_path"])            # native frames (RGB)
     T = len(frames)
-    prompts = build_prompts(row["caption"])
+    prompts = build_prompts(row["caption"], int(C["sam3"].get("max_prompts", 6)))
     all_prompts = prompts["objects"] + [p for p in prompts["extra"] if p not in prompts["objects"]]
     sam = models.sam.track(row["video_path"], all_prompts, T, fps, downsample=4)
     t_sam = time.time() - t0

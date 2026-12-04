@@ -45,3 +45,38 @@ def check_split(v: pd.DataFrame) -> dict:
     dev_in_test = int((v["dev_scene"] & (v["split"] == "test")).sum())
     tab = pd.crosstab(v["subset"], v["split"])
     return dict(scene_leaks=int(leaks), dev_videos_in_test=dev_in_test, table=tab)
+
+
+
+def cap_subsets(v: pd.DataFrame, caps: dict | None, seed: int = 0, keep_filenames: set[str] | None = None) -> pd.DataFrame:
+    """Keep about caps[subset] videos of each capped subset, sampled by source scene (v3.15 time budget).
+
+    The rest of a capped subset becomes '<subset>_rest' and is never extracted, trained on or evaluated.
+    Whole scenes are kept or dropped; development (pilot) videos are always kept. Applied after the scene
+    split, so the train / val / test assignment does not change. caps: {subset: n or None (= all), 0 = none}."""
+    v = v.copy()
+    keep_f = keep_filenames or set()
+    rng = np.random.default_rng(seed)
+    for sub, n_max in (caps or {}).items():
+        if n_max is None:
+            continue
+        g = v[v["subset"] == sub]
+        if len(g) <= n_max:
+            continue
+        forced = set(g.loc[g["filename"].isin(keep_f), "scene"])
+        scenes = np.array(sorted(set(g["scene"]) - forced))
+        rng.shuffle(scenes)
+        per_scene = g.groupby("scene").size()
+        kept, total = set(forced), int(per_scene.reindex(list(forced)).fillna(0).sum())
+        for s in scenes:
+            if total >= n_max:
+                break
+            kept.add(s)
+            total += int(per_scene[s])
+        v.loc[(v["subset"] == sub) & ~v["scene"].isin(kept), "subset"] = f"{sub}_rest"
+    return v
+
+
+def cap_hn(v: pd.DataFrame, n_max: int | None, seed: int = 0, keep_filenames: set[str] | None = None) -> pd.DataFrame:
+    """HN-only shortcut of cap_subsets."""
+    return cap_subsets(v, {"HN": n_max} if n_max else None, seed, keep_filenames)

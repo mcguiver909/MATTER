@@ -5,6 +5,7 @@ GPU 서버에서 처음부터 끝까지 이 순서대로 치면 된다. 각 단�
 
 - 마감: 발표 12/16, 보고서·코드 12/20
 - 필수 결과: **M0(VideoMAE-B) vs M4(M0 + MATTER 41차원)** 비교 (E3, AUROC). 나머지는 시간 남으면.
+- 처리 영상: **약 2,500개** (v3.15 시간 예산: P 전부, CN 전부, HN 600개를 원본 장면 단위로 표본 추출, P_unk 제외. `configs/default.yaml`의 `data.subset_max`). 2단계 출력에 `subset caps` 줄로 실제 개수가 찍힌다.
 - 서버: **RTX 3090 (24GB) × 4장**. 전체 추출은 4장에 나눠 돌리고(5단계), 나머지 단계는 1~2장이면 된다.
 - 경로는 아래에서 `/data/physion_eval`로 가정했다. 다르면 `S=` 한 줄만 바꾸면 된다.
 
@@ -104,7 +105,7 @@ python scripts/03_first_run.py $S --video P01_102_113_babb379c10836c19_i2v_a14b
 - `sam_score_source` — 추적 점수(tracker)가 잡히는지
 - `objects` — 물체가 1개 이상 잡히고 q 값이 있음
 - 단계별 `_s`(초)를 더한 값 = **영상 1개당 시간**.
-  전체 추출 예상 시간 ≈ 이 값 × 8,000 ÷ GPU 개수. 너무 길면 이 숫자를 들고 와서 설정을 줄인다.
+  전체 추출 예상 시간 ≈ 이 값 × 2,500 ÷ 4 (3090 4장). 영상당 1분이면 약 10시간 = 하룻밤.
 
 에러가 나면 **출력 전체를 복사**해서 가져온다. (SAM 3.1·MoGe 연결 부분이라 처음엔 고칠 게 나올 수 있다.
 코드를 고쳐서 push하면 서버에서는 `git pull`만 하면 된다.)
@@ -133,16 +134,21 @@ O/X만 표시한다. 대부분 통과면 다음 단계로. 특정 모듈이 계�
 **주의:** 처음 전체 추출을 시작하는 순간 설정이 동결된다(`work/frozen_config.yaml`). 이후 설정을 바꾸면 스크립트가 거부한다.
 꼭 바꿔야 하면 `--allow-change --note "이유"` 를 붙이고, 그 기록은 보고서에 쓴다.
 
-3090 4장 (먼저 `nvidia-smi`로 4장 모두 비어 있는지 확인. 누가 쓰고 있으면 빈 번호만 `for g in ...`에 넣고 `--nshards`도 그 개수로):
+3090 4장. 먼저 `nvidia-smi`로 비어 있는 GPU 번호를 확인하고 `GPUS=`에 적는다 (4장 다 비면 그대로):
 ```bash
-for g in 0 1 2 3; do
-  CUDA_VISIBLE_DEVICES=$g nohup python scripts/04_extract.py $S --shard $g --nshards 4 > work/extract_$g.log 2>&1 &
+GPUS="0 1 2 3"                       # 예: 1번이 사용 중이면 GPUS="0 2 3"
+N=$(echo $GPUS | wc -w); i=0
+for g in $GPUS; do
+  CUDA_VISIBLE_DEVICES=$g nohup python scripts/04_extract.py $S --shard $i --nshards $N > work/extract_$i.log 2>&1 &
+  i=$((i+1))
 done
 ```
+나중에 GPU 수가 바뀌어도 이어서 돌릴 수 있다 (끝난 영상은 건너뛰므로 `GPUS`만 바꿔 다시 실행).
 GPU 1대면: `python scripts/04_extract.py $S`
 
 - 중간에 끊겨도 **같은 명령을 다시 치면 이어서** 한다 (이미 끝난 영상은 건너뜀).
-- 진행 확인: `tail -n 3 work/extract_*.log` / 끝난 개수: `ls work/series | wc -l` (목표 약 8,000)
+- 예상: 영상당 0.5~1.5분 → **반나절 안팎** (3단계에서 잰 값으로 다시 계산)
+- 진행 확인: `tail -n 3 work/extract_*.log` / 끝난 개수: `ls work/series | wc -l` (목표 약 2,500 — 2단계 출력의 P + HN + CN 합)
 - 실패한 영상: `work/logs/extract_fail_*.txt` (영상 몇 개 실패는 괜찮다. 수백 개면 들고 오기)
 
 끝나면:
@@ -245,7 +251,7 @@ scp 아이디@서버주소:~/matter/matter_results.tar.gz "C:\Users\강혜진\Do
 
 | 증상 | 해결 |
 |---|---|
-| `CUDA out of memory` | 다른 프로세스 확인 `nvidia-smi`. 02b는 `--batch-size 8`. 추출은 GPU당 프로세스 1개만 |
+| `CUDA out of memory` | 다른 프로세스 확인 `nvidia-smi`. 02b는 `--batch-size 8`. 추출은 GPU당 프로세스 1개만. 03/04에서 나면 `S`에 `perception.sam3.offload_video_to_cpu=true` 추가 |
 | SAM 3.1 `403` / `gated` | HF에서 `facebook/sam3.1` 접근 승인 확인 → `hf auth login` 다시 |
 | `ModuleNotFoundError` | `conda activate matter` 를 안 한 것. 새 터미널마다 필요 |
 | `index.pkl` 없음 | 1·2단계(01_build_index)를 먼저 |

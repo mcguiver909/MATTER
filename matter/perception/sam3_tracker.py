@@ -117,7 +117,8 @@ class Sam3Tracker:
                 red = []
                 step = int(round(self.cfg.get("redetect_every_s", 0) * fps))
                 if step > 0:
-                    horizon = max(step * 2, 1)
+                    hs = self.cfg.get("redetect_horizon_s")
+                    horizon = max(int(round(hs * fps)), 1) if hs else max(step * 2, 1)
                     for f in range(step, n_frames, step):
                         P.handle_request(dict(type="reset_session", session_id=sid))
                         red.append(self._propagate(sid, text, f, "forward", horizon, downsample))
