@@ -1,0 +1,47 @@
+"""Source-scene splits (70/10/20) with development scenes forced out of the test split (plan §3)."""
+from __future__ import annotations
+import numpy as np
+import pandas as pd
+
+
+def scene_split(videos: pd.DataFrame, ratio=(0.7, 0.1, 0.2), seed: int = 0,
+                dev_filenames: set[str] | None = None, stratify_col: str = "subset") -> pd.DataFrame:
+    """Assign train/val/test per *scene*; every video of a scene shares the split.
+
+    Scenes are stratified by their dominant subset so that P/HN/CN proportions are similar.
+    Scenes containing any development video (pilot / dev validation) go to train or val only.
+    """
+    rng = np.random.default_rng(seed)
+    v = videos.copy()
+    dev_scenes = set(v.loc[v["filename"].isin(dev_filenames or set()), "scene"])
+    order = {"P": 0, "P_out": 1, "HN": 2, "CN": 3, "U": 4}
+    sc = (v.assign(o=v[stratify_col].map(order).fillna(9))
+            .groupby("scene")["o"].min().rename("stratum").reset_index())
+    sc["dev"] = sc["scene"].isin(dev_scenes)
+    assign = {}
+    for _, g in sc.groupby("stratum"):
+        scenes = g["scene"].to_numpy()
+        rng.shuffle(scenes)
+        n = len(scenes)
+        n_tr, n_va = int(round(n * ratio[0])), int(round(n * ratio[1]))
+        for i, s in enumerate(scenes):
+            assign[s] = "train" if i < n_tr else ("val" if i < n_tr + n_va else "test")
+    # move dev scenes out of test (swap with random non-dev train scenes of the same stratum)
+    for _, g in sc.groupby("stratum"):
+        dev_test = [s for s in g.loc[g["dev"], "scene"] if assign[s] == "test"]
+        donors = [s for s in g.loc[~g["dev"], "scene"] if assign[s] == "train"]
+        rng.shuffle(donors)
+        for s in dev_test:
+            assign[s] = "train"
+            if donors:
+                assign[donors.pop()] = "test"
+    v["split"] = v["scene"].map(assign)
+    v["dev_scene"] = v["scene"].isin(dev_scenes)
+    return v
+
+
+def check_split(v: pd.DataFrame) -> dict:
+    leaks = v.groupby("scene")["split"].nunique().gt(1).sum()
+    dev_in_test = int((v["dev_scene"] & (v["split"] == "test")).sum())
+    tab = pd.crosstab(v["subset"], v["split"])
+    return dict(scene_leaks=int(leaks), dev_videos_in_test=dev_in_test, table=tab)

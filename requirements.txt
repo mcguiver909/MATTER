@@ -1,0 +1,12 @@
+# torch / torchvision, sam3 and moge are installed by env/setup.sh (pinned CUDA 12.8 build)
+numpy>=2
+pandas>=2.2
+scipy>=1.11
+scikit-learn>=1.4
+opencv-python-headless>=4.9
+pyyaml>=6
+transformers>=4.46
+huggingface_hub>=0.26
+matplotlib>=3.8
+tqdm
+pytest>=8

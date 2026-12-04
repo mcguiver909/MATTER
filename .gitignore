@@ -1,0 +1,15 @@
+work/
+*.pkl
+*.npz
+*.mp4
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+checkpoints/
+hf_cache/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.venv/
+.DS_Store

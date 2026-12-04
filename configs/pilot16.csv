@@ -1,0 +1,17 @@
+no,범주,기대판정,확인포인트,그룹,생성모델,시점,video_file
+1,1 강체 급소멸,V1,마스크 소실 vs 가려짐·화면 밖 구분 / 4.8초 이후 사건,P,Veo 3.1 Fast,exo,cfb13c063c77c6b0d5bd8f6f0947ab08def54bd485226e25762b261b9dd64617_processed_v.mp4
+2,1 강체 급소멸,V1(+V2 분리),분리·합쳐짐 뒤 소멸에서 개체 ID 연결,P,Kling 2.5,exo,3fc4ceff5cea04ebd72494f53ab4820f0ee981a1a1c21c191d9b529df0cf124a_processed_k.mp4
+3,2 강체 급생성,V2,첫 프레임에 없던 물체를 주기적 재탐지로 잡는지,P,Sora 2,exo,71e9e3d24d7e812b6023e02d322e8a4c915510f0af280ad126bd47b402a3f2d0_processed_s.mp4
+4,2 강체 급생성,V2,화면 가장자리 생성 vs 화면 진입 구분,P,Wan 2.2,exo,b9620c1f66b8f4784eaf335b5af685e5d893d009d3ac0c86a4fe39f48a017783_i2v_a14b_processed_w.mp4
+5,3 용기 속 수위,정상(받는 쪽 증가 허용),"수위 비율이 오르는 게 q(t)에 보이는지, 오탐 없는지",CN,Wan 2.2,exo,75ade813dc058fc4c3236ac29f4f3f741fe29eb2cd2aa2383e6c73ac2edf84d5_i2v_a14b_processed_w.mp4
+6,3 용기 속 수위,V1(용기 액체),투명 컵 속 수위 h_liquid/h_container 측정 가능 여부,P,Hailuo 2.3,exo,ac3adc5ffcdc8c4acec8b411f907162fb2683f3aa058efc0695f0a5856ff161e_processed_h.mp4
+7,4 따르는데 변화 없음,V6,따르기 사건 검출 + 받는 쪽 |Δq|<0.1 지속,P,Wan 2.2,exo,e7b03a570e87b3923cb10ddfefe61db345c32125d8af71bf8ae640ecb950dd5b_i2v_a14b_processed_w.mp4
+8,4 따르는데 변화 없음,V6,"4.8초 이후(5.3초~) 사건, 물줄기 인식",P,Veo 3.1 Fast,exo,9d8523651d0cd0173f0585c29a237fcaf27d6e37207e6aad79d75053077514a1_processed_v.mp4
+9,5 닦기,정상(감소 허용),천·손이 지나간 자리에서만 액체가 줄어드는지(공간 결합),CN,Veo 3.1 Fast,ego,P28_112_50_b9f028181c8a9888_processed_v.mp4
+10,5 닦기,위반(닦기와 얼룩 소멸 시점 불일치),원인이 결과보다 먼저인지(시간 결합),P,Sora 2,exo,bc1427b57572aab021ace65642410db64a0853125cf70772b26a852eb93a2c08_processed_s.mp4
+11,6 카메라 이동·가려짐,정상,1인칭 카메라 이동·손 가림에서 V1/V2 오탐이 없는지,CN,Wan 2.2,ego,P25_106_112_f17182772fcb9436_i2v_a14b.mp4
+12,6 카메라 이동·가려짐,정상(자르기 → 조각 증가 허용),자르기 맥락에서 개체 수 증가를 허용하는지,CN,Sora 2,ego,P02_132_47_5e1684ba8ba72e19_processed_s.mp4
+13,7 점진 감소,V3(용기 액체),"1초 이상 창에서 수위가 단조 감소하는지, 카메라 보정",P,Kling 2.5,exo,426536f2fb9ddc092dd21e3f9486ab7c433030028e665201e3c020633c9d35ad_processed_k.mp4
+14,7 점진 증가,V4(용기 액체),"원인 없는 수위 증가, 넘침 구간 처리",P,Hailuo 2.3,exo,41f1dd7cd6cf8925fd3c69826dcaa7c2bc89f7d34db8860c23ca2c56233a3112_processed_h.mp4
+15,7 비정상 회복,V5(강체),4초 소멸 → 5초 재출현을 같은 ID로 연결하는지,P,Veo 3.1 Fast,exo,8a552979c4d51ba1c55a713ec46f6b5c2dafea787f7b1443020125f0d6761245_processed_v.mp4
+16,8 투명 물막(최대 위험),V1(1.3초 물막 소멸),투명 물막을 SAM 3.1이 잡는지,P,Hailuo 2.3,ego,P30_107_731_9f5c3b8089220f4e_processed_h.mp4

@@ -1,0 +1,99 @@
+# MATTER default configuration (values follow experiment plan v3.13)
+# Every threshold that is *calibrated* is computed from data (scripts/06_calibrate.py);
+# values here are starting points or fixed operating definitions.
+
+paths:
+  videos: /data/physion_eval/videos          # folder with *.mp4
+  metadata: /data/physion_eval/meta/all_metadata_with_caption.json
+  work: ./work                                # index, splits, features, results
+  review_csv: null                            # human-reviewed labels (MATTER_보존검수_200 sheet), optional
+
+data:
+  split_ratio: [0.7, 0.1, 0.2]                # train / val / test, by source scene
+  seed: 0
+  dev_video_lists:                            # pilot / dev videos: their whole scene goes to train/val
+    - configs/pilot16.txt
+
+perception:
+  device: cuda
+  sam3:
+    version: sam3.1
+    use_fa3: false                            # FlashAttention-3 targets Hopper GPUs; keep off on RTX 3090
+    max_num_objects: 16
+    output_prob_thresh: 0.5
+    offload_video_to_cpu: true
+    min_area_frac: 0.001                      # 0.10% of the frame (PVBench best setting)
+    redetect_every_s: 0.5                     # set to 0 if SAM 3.1 per-frame detection makes it redundant
+  moge:
+    repo: Ruicheng/moge-3-vitl
+    refine_steps: 0                           # start without refinement; revisit after rigid validation
+    fps: 4
+    dense_window_s: 1.0                       # +/- around fast-change candidates at native fps
+    use_fp16: true
+  raft:
+    weights: raft_large
+    scale: 0.5                                # run flow at half resolution
+  dinov2: facebook/dinov2-small
+  clip: openai/clip-vit-base-patch32
+
+measure:
+  edge_frac: 0.05                             # "leaving the frame" band
+  persistent_check_s: 1.0                     # persistent vanishing check window
+  min_gap_frames: 3                           # transient vanishing minimum gap (report measured value)
+  tilt_max_deg: 15                            # liquid level valid only below this container tilt
+  ransac_iters: 500
+  ransac_inlier_px: 0.02                      # in normalised 3D units after scale fix
+  seed: 0
+
+interaction:
+  pour_min_stream_s: 0.3      # stream connecting source and sink (plan §4.2)
+  cut_min_s: 0.2
+  gap_s: 0.2                  # bridge evidence dropouts up to this length
+  tilt_min_deg: 20            # source container tilt for pouring
+  flow_only_c: 0.4            # confidence cap when the stream is seen only in optical flow (keeps V6 Unknown)
+  wipe_depth_rel: 0.05        # |z_tool - z_liquid| / z_liquid
+  tool_motion_min: 0.05       # frame diagonals per second
+  v6_min_cause_s: 2.0
+
+engine:
+  windows: {short: 0.5, long: 1.5}            # W_s, W_g in seconds
+  alpha: 0.01                                 # theta = Quantile_{1-alpha}
+  kappa_q: 0.95
+  delta_min_q: 0.05
+  eps_m_q: 0.95
+  min_scenes_theta: 100
+  min_scenes_other: 50
+  merge_gap_s: 0.25
+  tau_c_candidates: [0.3, 0.5, 0.7]
+  target_fpr_cn: 0.10
+  bootstrap: 1000
+
+features:
+  n_rule: 41
+  n_raw_plus: 48
+
+videomae:
+  repo: MCG-NJU/videomae-base
+  num_frames: 16
+  size: 224
+  epochs: 15
+  batch_size: 8
+  lr: 1.0e-4
+  layer_decay: 0.75
+  fp16: true
+
+fusion:
+  hidden: 256
+  rule_proj: 64
+  dropout: 0.3
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  batch_size: 256
+  epochs: 50
+  patience: 8
+  focal_gamma: 2.0
+  seeds: [0, 1, 2]
+
+eval:
+  match_tolerance_s: 0.5
+  bootstrap: 2000

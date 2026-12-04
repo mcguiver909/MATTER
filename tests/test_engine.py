@@ -1,0 +1,142 @@
+import numpy as np
+from matter.config import load_config
+from matter.engine.series import ObjSeries, Rel, Disc
+from matter.engine.calibrate import calibrate
+from matter.engine.core import detect, video_score
+from matter.engine.rules import run_variant, pvb_r09, pvb_r21
+from matter.features import matter_features, raw_q_plus_features, raw_q_features
+
+CFG = load_config(overrides=["engine.min_scenes_theta=20", "engine.min_scenes_other=10"])
+
+
+def make(vid, mat, q, fps=4.0, rels=(), disc=(), noise=0.005, seed=0):
+    rng = np.random.default_rng(seed)
+    q = np.asarray(q, float) + rng.normal(scale=noise, size=len(q))
+    t = np.arange(len(q)) / fps
+    return ObjSeries(vid, "obj#1", mat, t, q.astype(np.float32), np.full(len(q), 0.1, np.float32),
+                     np.ones(len(q), bool), np.full(len(q), 0.9, np.float32), np.full(len(q), 0.9, np.float32),
+                     list(disc), list(rels))
+
+
+def normal_pool(n=60):
+    S, scene = [], {}
+    for i in range(n):
+        S.append(make(f"cn_r{i}", "rigid", np.ones(24), seed=i))
+        S.append(make(f"cn_l{i}", "liquid", np.full(24, 0.4), seed=100 + i, noise=0.004))
+        # normal pour: level rises 0.05/s during 3 s
+        q = np.full(32, 0.2)
+        q[8:20] = 0.2 + 0.05 * (np.arange(12) / 4)
+        q[20:] = q[19]
+        S.append(make(f"cn_p{i}", "liquid", q, rels=[Rel("pour", +1, 2.0, 5.0, 0.9)], seed=200 + i, noise=0.003))
+    for s in S:
+        scene[s.video_id] = s.video_id
+    return S, scene
+
+
+def test_calibration_and_normal_videos_have_no_events():
+    S, scene = normal_pool()
+    th = calibrate(S, scene, CFG)
+    assert ("rigid", "size", 0.5) in th.theta and ("liquid", "level", 1.5) in th.theta
+    assert ("liquid", "level", "pour") in th.kappa and ("liquid", "level", "3-5s", "sink") in th.delta_min
+    ev = [e for s in S for e in detect(s, th, CFG)[0]]
+    # α = 1% per window with sliding windows -> sparse, weak false alarms; never V6 on normal pours
+    assert len(ev) / len(S) < 0.5
+    assert max(e.Z for e in ev) < 3.5
+    # δ_min is the 5th percentile of normal pours -> about 5% of normal pour relations fall below it
+    n_pour = sum(1 for s in S for r in s.rels if r.kind == "pour")
+    assert sum(e.pattern == "V6" for e in ev) / n_pour <= 0.10
+
+
+def test_planted_violations_are_detected_with_correct_pattern():
+    S, scene = normal_pool()
+    th = calibrate(S, scene, CFG)
+    q = np.ones(24); q[12:] = 0.5                                   # sudden size drop -> V1
+    ev, conf = detect(make("v1", "rigid", q, seed=7), th, CFG)
+    assert any(e.pattern == "V1" and 2.5 <= e.t <= 3.2 for e in ev)
+    q = np.full(32, 0.2)                                            # poured 3 s, level flat -> V6
+    ev, _ = detect(make("v6", "liquid", q, rels=[Rel("pour", +1, 2.0, 5.0, 0.9)], seed=8), th, CFG)
+    assert any(e.pattern == "V6" and abs(e.t - 2.0) < 1e-6 for e in ev)
+    q = np.full(24, 0.4); q[8:14] = 0.15                            # vanish then recover -> V5
+    ev, _ = detect(make("v5", "liquid", q, seed=9), th, CFG)
+    assert {"V1", "V5"} <= {e.pattern for e in ev}
+
+
+def test_relations_make_expected_rise_admissible():
+    S, scene = normal_pool()
+    th = calibrate(S, scene, CFG)
+    q = np.full(32, 0.2); q[8:20] = 0.2 + 0.05 * (np.arange(12) / 4); q[20:] = q[19]
+    s = make("pour_ok", "liquid", q, rels=[Rel("pour", +1, 2.0, 5.0, 0.9)], seed=11, noise=0.003)
+    with_rel = [e for e in detect(s, th, CFG, use_relations=True)[0] if e.pattern in ("V2", "V4")]
+    without = [e for e in detect(s, th, CFG, use_relations=False)[0] if e.pattern in ("V2", "V4")]
+    assert len(with_rel) <= len(without)
+
+
+def test_video_score_unknown_vs_zero():
+    S, scene = normal_pool()
+    th = calibrate(S, scene, CFG)
+    ev, conf = detect(make("ok", "rigid", np.ones(24), seed=3, noise=0.002), th, CFG)
+    sc, cov = video_score(ev, conf, 0.5)
+    assert sc == 0.0 and cov["n_trusted"] > 0
+    sc, cov = video_score([], [0.1, 0.2], 0.5)
+    assert np.isnan(sc)
+
+
+def test_discrete_vanish_and_ladder_runs():
+    S, scene = normal_pool()
+    th = calibrate(S, scene, CFG)
+    s = make("disc", "rigid", np.ones(24), disc=[Disc("vanish", 3.0, 4.0, True, False, 0.95)], seed=4)
+    s.q[12:] = np.nan
+    ev, _ = detect(s, th, CFG)
+    assert any(e.pattern == "V1" and e.source == "discrete" for e in ev)
+    out = run_variant("R-full", {"disc": [s]}, th, CFG, 0.5)
+    assert np.isfinite(out["disc"]["score"]) and out["disc"]["score"] > 0
+
+
+def test_feature_shapes_and_fill_values():
+    S, scene = normal_pool(30)
+    th = calibrate(S, scene, CFG)
+    s = make("f", "rigid", np.ones(24), seed=5)
+    ev, conf = detect(s, th, CFG)
+    f = matter_features([s], ev, conf, {"V1", "V2", "V3", "V4", "V5"}, 6.0, {}, 0.5)
+    assert f.shape == (41,) and f[18 + 5] == -1.0 and f[18 + 6 + 1] == -1.0   # V6 not checkable, no event
+    assert raw_q_features([s], CFG).shape == (21,)
+    assert raw_q_plus_features([s], conf, 6.0, {}, CFG, 0.5).shape == (48,)
+    # nothing evaluable -> coverage zeros
+    f0 = matter_features([], [], [], set(), 6.0, {}, 0.5)
+    assert f0[-2:].tolist() == [0.0, 0.0]
+
+
+def test_pvbench_baseline_logic():
+    b = np.tile([10, 10, 110, 110], (30, 1)).astype(float)
+    assert pvb_r09([b], 200 * 200)["score"] == 5
+    b2 = b.copy(); b2[15:, 2:] = [60, 60]
+    assert pvb_r09([b2], 200 * 200)["score"] < 5
+    areas = np.full((2, 30), 500.0)
+    assert pvb_r21(areas)["score"] == 5
+    areas[1, 15:] = 0
+    assert pvb_r21(areas)["score"] < 5
+
+
+def test_v6_unknown_when_lower_bound_inside_noise_and_source_role():
+    from matter.engine.core import v6_spec, checkable
+    S, scene = normal_pool()
+    th = calibrate(S, scene, CFG)
+    rel = Rel("pour", +1, 2.0, 5.0, 0.9)
+    s = make("x", "liquid", np.full(32, 0.2), rels=[rel], seed=12)
+    assert v6_spec(s, rel, th, CFG, "level") is not None and "V6" in checkable(s, th, CFG)
+    eps = th.eps_m[("liquid", "level")]
+    th.delta_min[("liquid", "level", "3-5s", "sink")] = eps * 0.9          # lower bound inside noise
+    assert v6_spec(s, rel, th, CFG, "level") is None
+    assert not any(e.pattern == "V6" for e in detect(s, th, CFG)[0]) and "V6" not in checkable(s, th, CFG)
+    # source role has no calibrated δ_min in this pool -> Unknown, not a violation
+    src = Rel("pour", -1, 2.0, 5.0, 0.9)
+    assert v6_spec(make("y", "liquid", np.full(32, 0.6), rels=[src]), src, th, CFG, "level") is None
+
+
+def test_reverse_change_is_tagged():
+    S, scene = normal_pool()
+    th = calibrate(S, scene, CFG)
+    q = np.full(32, 0.5); q[8:20] = 0.5 - 0.04 * (np.arange(12) / 4); q[20:] = q[19]   # poured into, but drops
+    ev, _ = detect(make("rev", "liquid", q, rels=[Rel("pour", +1, 2.0, 5.0, 0.9)], seed=13, noise=0.002), th, CFG)
+    assert any(e.pattern == "V6" and "reverse" in e.tags for e in ev)
+    assert any(e.pattern in ("V1", "V3") and "reverse" in e.tags for e in ev)
