@@ -55,6 +55,30 @@ def _patch_tracker_scores(predictor) -> bool:
     return patched
 
 
+def _tolerant_init_state(predictor) -> bool:
+    """SAM 3.1's base predictor always passes offload_state_to_cpu to model.init_state, but the multiplex
+    model's init_state does not take it (TypeError at start_session). Wrap init_state so keyword arguments it
+    does not declare are dropped. Returns True if a wrapper was installed."""
+    import inspect
+    model = getattr(predictor, "model", None)
+    fn = getattr(model, "init_state", None)
+    if fn is None:
+        return False
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        return False
+    allowed = set(params)
+
+    def init_state(*a, _orig=fn, **k):
+        return _orig(*a, **{key: v for key, v in k.items() if key in allowed})
+
+    model.init_state = init_state
+    return True
+
+
 class Sam3Tracker:
     def __init__(self, cfg: dict):
         import torch
@@ -67,6 +91,7 @@ class Sam3Tracker:
             default_output_prob_thresh=c["output_prob_thresh"],
         )
         self.patched = _patch_tracker_scores(self.predictor)
+        self.dropped_init_kwargs = _tolerant_init_state(self.predictor)
         self.torch = torch
 
     # ------------------------------------------------------------------ helpers
