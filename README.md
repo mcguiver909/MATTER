@@ -88,6 +88,8 @@ Optional analyses: `13_stress_test.py` (known-answer perturbations), `14_error_a
 event), `17_build_gt_events.py` (event ground truth for E5), `18_sensitivity.py`, `19_diagnostics.py`
 (generator × material × pattern, best-of-N), `20_real_videos.py` (false alarms on real footage).
 
+Step-by-step server checklist (Korean): [docs/RUN_GPU.md](docs/RUN_GPU.md).
+
 Long jobs survive a dropped SSH connection inside `tmux` (`tmux new -s matter`, detach with `Ctrl-b d`).
 
 ## What is compared
