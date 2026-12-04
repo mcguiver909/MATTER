@@ -5,6 +5,7 @@ GPU 서버에서 처음부터 끝까지 이 순서대로 치면 된다. 각 단�
 
 - 마감: 발표 12/16, 보고서·코드 12/20
 - 필수 결과: **M0(VideoMAE-B) vs M4(M0 + MATTER 41차원)** 비교 (E3, AUROC). 나머지는 시간 남으면.
+- 서버: **RTX 3090 (24GB) × 4장**. 전체 추출은 4장에 나눠 돌리고(5단계), 나머지 단계는 1~2장이면 된다.
 - 경로는 아래에서 `/data/physion_eval`로 가정했다. 다르면 `S=` 한 줄만 바꾸면 된다.
 
 ---
@@ -132,7 +133,7 @@ O/X만 표시한다. 대부분 통과면 다음 단계로. 특정 모듈이 계�
 **주의:** 처음 전체 추출을 시작하는 순간 설정이 동결된다(`work/frozen_config.yaml`). 이후 설정을 바꾸면 스크립트가 거부한다.
 꼭 바꿔야 하면 `--allow-change --note "이유"` 를 붙이고, 그 기록은 보고서에 쓴다.
 
-GPU 4대 예시 (tmux 창을 4개 만들어서 하나씩 돌리거나, 한 줄로):
+3090 4장 (먼저 `nvidia-smi`로 4장 모두 비어 있는지 확인. 누가 쓰고 있으면 빈 번호만 `for g in ...`에 넣고 `--nshards`도 그 개수로):
 ```bash
 for g in 0 1 2 3; do
   CUDA_VISIBLE_DEVICES=$g nohup python scripts/04_extract.py $S --shard $g --nshards 4 > work/extract_$g.log 2>&1 &
