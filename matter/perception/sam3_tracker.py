@@ -92,6 +92,14 @@ class Sam3Tracker:
         )
         self.patched = _patch_tracker_scores(self.predictor)
         self.dropped_init_kwargs = _tolerant_init_state(self.predictor)
+        # The SAM 3.1 builder is tuned for 80 GB cards: the detector grounds 16 frames per batch and the
+        # postprocessing waits for 16 frames. On a 24 GB RTX 3090 this alone runs out of memory, so both are
+        # set from the config (results are the same; only the batching changes).
+        m = getattr(self.predictor, "model", None)
+        if m is not None and hasattr(m, "batched_grounding_batch_size"):
+            m.batched_grounding_batch_size = int(c.get("grounding_batch_size", 4))
+        if m is not None and hasattr(m, "postprocess_batch_size"):
+            m.postprocess_batch_size = int(c.get("postprocess_batch_size", 4))
         self.torch = torch
 
     # ------------------------------------------------------------------ helpers
