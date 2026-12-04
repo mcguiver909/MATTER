@@ -18,6 +18,7 @@ from _common import parser, setup, wd
 
 p = parser(__doc__)
 p.add_argument("--check", default=None, help="llm_label_check_40.xlsx filled by a person (v3.14 default)")
+p.add_argument("--check-csv", default=None, help="CSV saved by MATTER_라벨확인_40.html (no, 사람_보존위반, statement)")
 p.add_argument("--sentences", default=None, help="optional: the 200-statement review sheet")
 p.add_argument("--videos", default=None)
 a, cfg = setup(p)
@@ -47,6 +48,24 @@ if a.check:
     res["llm_check"] = dict(n=int(ok.sum()), unsure=int((~ok).sum()), accuracy=float((hy == ly).mean()),
                             precision=tp / max(ly.sum(), 1), recall=tp / max(hy.sum(), 1),
                             kappa=kappa(hy, ly), rule_accuracy_same_items=float((hy == ry).mean()))
+if a.check_csv:
+    from _common import work_dir
+    H = pd.read_csv(a.check_csv)
+    f_llm = work_dir(cfg) / "statements_llm.pkl"
+    ref = pd.read_pickle(f_llm if f_llm.exists() else work_dir(cfg) / "statements.pkl")
+    H = H.merge(ref.drop_duplicates("statement"), on="statement", how="left")
+    ok = H["사람_보존위반"].isin(["Y", "N"])
+    hy = (H.loc[ok, "사람_보존위반"] == "Y").to_numpy()
+    out = dict(n=int(ok.sum()), unsure=int((~ok).sum()), human_Y_rate=float(hy.mean()) if ok.any() else None)
+    if "conservation" in H:
+        ry = H.loc[ok, "conservation"].fillna(False).astype(bool).to_numpy()
+        out.update(rule_accuracy=float((hy == ry).mean()), rule_kappa=kappa(hy, ry))
+    if "llm_conservation" in H:
+        ly = (H.loc[ok, "llm_conservation"] == "yes").to_numpy()
+        tp = int((hy & ly).sum())
+        out.update(llm_accuracy=float((hy == ly).mean()), llm_precision=tp / max(ly.sum(), 1),
+                   llm_recall=tp / max(hy.sum(), 1), llm_kappa=kappa(hy, ly))
+    res["check40"] = out
 if a.sentences is None:
     import json as _j
     _j.dump(res, open(wd(cfg, "results") / "review_stats.json", "w"), indent=2, ensure_ascii=False, default=float)
