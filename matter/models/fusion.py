@@ -62,7 +62,11 @@ def train_eval(Xv_tr, Xf_tr, y_tr, Xv_va, Xf_va, y_va, Xv_te, Xf_te, cfg: dict, 
         perm = torch.randperm(n, device=dev)
         for i in range(0, n, c["batch_size"]):
             b = perm[i:i + c["batch_size"]]
-            loss = focal_loss(model(vtr[b], None if ftr is None else ftr[b]), ytr[b], c["focal_gamma"])
+            lg = model(vtr[b], None if ftr is None else ftr[b])
+            if c.get("loss", "focal") == "bce":
+                loss = torch.nn.functional.binary_cross_entropy_with_logits(lg, ytr[b])
+            else:
+                loss = focal_loss(lg, ytr[b], c["focal_gamma"])
             opt.zero_grad()
             loss.backward()
             opt.step()

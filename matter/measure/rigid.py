@@ -75,4 +75,4 @@ def rigid_quantity(ref_bg, cur_bg, ref_obj, cur_obj, iters=500, thresh=0.02, min
     if not ob["ok"]:
         return dict(q=np.nan, a=np.nan, s_bg=bg["s"], bg_inlier=bg["inlier_ratio"], obj_inlier=ob["inlier_ratio"], valid=False)
     return dict(q=ob["s"] ** 3, a=ob["s"], s_bg=bg["s"], bg_inlier=bg["inlier_ratio"],
-                obj_inlier=ob["inlier_ratio"], valid=True)
+                obj_inlier=ob["inlier_ratio"], obj_residual=ob["residual"], valid=True)

@@ -1,20 +1,57 @@
-"""SAM 3.1 video tracking wrapper (facebookresearch/sam3, version 'sam3.1').
+"""SAM 3.1 video tracking wrapper (facebookresearch/sam3 @ 31cb7e6, checkpoint facebook/sam3.1).
 
-API checked against the official repository (Dec 2026):
-  build_sam3_multiplex_video_predictor(...)
-  handle_request(start_session / add_prompt / reset_session / close_session)
-  handle_stream_request(propagate_in_video) -> per-frame outputs with
-     out_obj_ids, out_probs (detector score per object), out_boxes_xywh (normalised), out_binary_masks
-  The tracker score (obj_id_to_tracker_score) is used internally but NOT returned in the
-  outputs dict of the checked version, so `tracker_prob` is NaN unless a later version exposes it.
-  start_session accepts offload_video_to_cpu / offload_state_to_cpu (memory on 24 GB GPUs).
+Checked against the official code (sam3/model/sam3_video_inference.py, sam3_multiplex_tracking.py):
+  * `out_probs` is `obj_id_to_score`, the *detection score when the object was first detected* — it is
+    constant along a track and is NOT a per-frame tracking confidence.
+  * the per-frame tracker score (`obj_id_to_sam2_score` / `obj_id_to_tracker_score`) is computed but not
+    returned. We wrap `_postprocess_output` to add it as `out_tracker_probs`; c_trk uses it when present
+    and falls back to `out_probs` otherwise (recorded per video in `score_source`).
+  * propagate_in_video accepts propagation_direction ("both" | "forward" | "backward"),
+    start_frame_index and max_frame_num_to_track; start_session accepts a video path or a list of PIL images.
 
-NOTE: the meaning of `out_probs` and of the tracker score, and how they are updated while
-tracking, must be checked on the installed version before using them as c_trk (plan §4.6).
+Plan §4.1 / A2:
+  * tracking starts at the frame where the object is best visible (pass 1 finds it, pass 2 tracks from it
+    in both directions) — `sam3.start_frame: best | first`
+  * re-detection every `redetect_every_s` (fresh short forward passes from k·Δ). New masks are linked to
+    existing IDs later by Hungarian matching (perception/linking.py). Set 0 if SAM 3.1's per-frame detector
+    already makes it redundant (to be checked in the pilot, plan §4.6 ⑤).
+  * disappearance re-check: crops around the last location are re-segmented over the confirmation window
+    (`recheck`), the max same-name score feeds c_meas = 1 − score.
 """
 from __future__ import annotations
 import time
 import numpy as np
+
+
+def _patch_tracker_scores(predictor) -> bool:
+    """Expose the per-frame tracker score in the outputs dict. Returns True if a patch was applied."""
+    patched = False
+    seen = set()
+    stack = [predictor]
+    while stack:
+        obj = stack.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        fn = getattr(type(obj), "_postprocess_output", None)
+        if fn is not None and not getattr(fn, "_matter_patched", False):
+            orig = fn
+
+            def wrapped(self, inference_state, out, *a, _orig=orig, **k):
+                res = _orig(self, inference_state, out, *a, **k)
+                score = out.get("obj_id_to_sam2_score") or out.get("obj_id_to_tracker_score") or {}
+                ids = res.get("out_obj_ids", [])
+                res["out_tracker_probs"] = np.array([float(score.get(int(i), np.nan)) for i in ids], np.float32)
+                return res
+
+            wrapped._matter_patched = True
+            setattr(type(obj), "_postprocess_output", wrapped)
+            patched = True
+        for name in ("model", "predictor", "tracker", "_model"):
+            child = getattr(obj, name, None)
+            if child is not None and not isinstance(child, (int, float, str)):
+                stack.append(child)
+    return patched
 
 
 class Sam3Tracker:
@@ -28,73 +65,139 @@ class Sam3Tracker:
             use_fa3=c["use_fa3"],
             default_output_prob_thresh=c["output_prob_thresh"],
         )
+        self.patched = _patch_tracker_scores(self.predictor)
         self.torch = torch
 
-    def track(self, video_path: str, prompts: list[str], downsample: int = 4) -> dict:
-        """Track every prompt separately (a text prompt needs a fresh session state).
+    # ------------------------------------------------------------------ helpers
+    def _start(self, resource):
+        r = self.predictor.handle_request(dict(type="start_session", resource_path=resource,
+                                               offload_video_to_cpu=self.cfg.get("offload_video_to_cpu", True),
+                                               offload_state_to_cpu=self.cfg.get("offload_state_to_cpu", False)))
+        return r["session_id"]
 
-        Returns dict prompt -> {frame_index -> dict(obj_ids, probs, boxes, masks[N,h,w] bool)}.
-        Masks are downsampled by `downsample` (nearest) to keep storage small.
-        """
+    def _propagate(self, sid, text, frame, direction="both", max_frames=None, downsample=4):
         P = self.predictor
-        out = {}
-        t0 = time.time()
-        sess = P.handle_request(dict(type="start_session", resource_path=str(video_path),
-                                     offload_video_to_cpu=self.cfg.get("offload_video_to_cpu", True),
-                                     offload_state_to_cpu=self.cfg.get("offload_state_to_cpu", False)))
-        sid = sess["session_id"]
+        P.handle_request(dict(type="add_prompt", session_id=sid, frame_index=int(frame), text=text))
+        req = dict(type="propagate_in_video", session_id=sid, propagation_direction=direction,
+                   start_frame_index=int(frame))
+        if max_frames is not None:
+            req["max_frame_num_to_track"] = int(max_frames)
+        per = {}
+        for resp in P.handle_stream_request(req):
+            o = resp["outputs"]
+            m = np.asarray(o["out_binary_masks"], dtype=bool)
+            if m.ndim == 3 and downsample > 1:
+                m = m[:, ::downsample, ::downsample]
+            n = len(o["out_obj_ids"])
+            per[int(resp["frame_index"])] = dict(
+                obj_ids=np.asarray(o["out_obj_ids"]), probs=np.asarray(o["out_probs"], np.float32),
+                tracker_probs=np.asarray(o.get("out_tracker_probs", np.full(n, np.nan)), np.float32),
+                boxes=np.asarray(o["out_boxes_xywh"], np.float32), masks=m)
+        return per
+
+    # ------------------------------------------------------------------ main
+    def track(self, video_path: str, prompts: list[str], n_frames: int, fps: float, downsample: int = 4) -> dict:
+        """prompt -> {"main": {frame -> dets}, "redetect": [{frame -> dets}, ...]} (+ "_seconds", "_meta")."""
+        P = self.predictor
+        out, t0 = {}, time.time()
+        sid = self._start(str(video_path))
         try:
             for k, text in enumerate(prompts):
                 if k:
                     P.handle_request(dict(type="reset_session", session_id=sid))
-                P.handle_request(dict(type="add_prompt", session_id=sid, frame_index=0, text=text))
-                per = {}
-                for resp in P.handle_stream_request(dict(type="propagate_in_video", session_id=sid)):
-                    o = resp["outputs"]
-                    m = np.asarray(o["out_binary_masks"], dtype=bool)
-                    if m.ndim == 3 and downsample > 1:
-                        m = m[:, ::downsample, ::downsample]
-                    per[int(resp["frame_index"])] = dict(
-                        obj_ids=np.asarray(o["out_obj_ids"]), probs=np.asarray(o["out_probs"], np.float32),
-                        tracker_probs=np.asarray(o.get("out_tracker_probs", np.full(len(o["out_obj_ids"]), np.nan)),
-                                                 np.float32),
-                        boxes=np.asarray(o["out_boxes_xywh"], np.float32), masks=m)
-                out[text] = per
+                per = self._propagate(sid, text, 0, "forward", downsample=downsample)
+                start = 0
+                if self.cfg.get("start_frame", "best") == "best" and per:
+                    score = {t: float(np.nansum(d["probs"] * d["masks"].reshape(len(d["probs"]), -1).mean(1)))
+                             for t, d in per.items() if len(d["probs"])}
+                    start = max(score, key=score.get) if score else 0
+                    if start > 0:
+                        P.handle_request(dict(type="reset_session", session_id=sid))
+                        per = self._propagate(sid, text, start, "both", downsample=downsample)
+                red = []
+                step = int(round(self.cfg.get("redetect_every_s", 0) * fps))
+                if step > 0:
+                    horizon = max(step * 2, 1)
+                    for f in range(step, n_frames, step):
+                        P.handle_request(dict(type="reset_session", session_id=sid))
+                        red.append(self._propagate(sid, text, f, "forward", horizon, downsample))
+                out[text] = dict(main=per, redetect=red, start_frame=start)
         finally:
             P.handle_request(dict(type="close_session", session_id=sid))
         out["_seconds"] = time.time() - t0
+        out["_meta"] = dict(score_source="tracker" if self.patched else "detection(first-frame)")
         return out
+
+    def recheck(self, frames: np.ndarray, text: str, box_xywh_norm, t_lo: int, t_hi: int, pad: float = 0.5,
+                stride: int = 2) -> float:
+        """Max same-name score when crops around the last location are re-segmented over [t_lo, t_hi)."""
+        from PIL import Image
+        if t_hi <= t_lo:
+            return 0.0
+        H, W = frames.shape[1:3]
+        x, y, w, h = box_xywh_norm
+        cx, cy = (x + w / 2) * W, (y + h / 2) * H
+        hw, hh = max(w * W * (1 + pad), 32) / 2, max(h * H * (1 + pad), 32) / 2
+        x0, x1 = int(max(cx - hw, 0)), int(min(cx + hw, W))
+        y0, y1 = int(max(cy - hh, 0)), int(min(cy + hh, H))
+        crops = [Image.fromarray(frames[t, y0:y1, x0:x1]) for t in range(t_lo, t_hi, stride)]
+        if not crops:
+            return 0.0
+        sid = self._start(crops)
+        try:
+            per = self._propagate(sid, text, 0, "forward", downsample=8)
+        finally:
+            self.predictor.handle_request(dict(type="close_session", session_id=sid))
+        best = 0.0
+        for d in per.values():
+            if len(d["probs"]):
+                best = max(best, float(np.nanmax(d["probs"])))
+        return best
+
+
+def _flatten(per: dict, n_frames: int, min_area_frac: float, prompt: str, src: str) -> list[dict]:
+    ids = sorted({int(i) for f in per.values() for i in f["obj_ids"]})
+    tracks = []
+    for oid in ids:
+        area = np.zeros(n_frames, np.float32)
+        prob = np.full(n_frames, np.nan, np.float32)
+        tprob = np.full(n_frames, np.nan, np.float32)
+        box = np.full((n_frames, 4), np.nan, np.float32)
+        masks = {}
+        for t, f in per.items():
+            if t >= n_frames:
+                continue
+            hit = np.where(f["obj_ids"] == oid)[0]
+            if len(hit):
+                j = hit[0]
+                m = f["masks"][j]
+                a = m.mean()
+                if a < min_area_frac:
+                    continue
+                area[t], prob[t], tprob[t], box[t] = a, f["probs"][j], f["tracker_probs"][j], f["boxes"][j]
+                masks[t] = m
+        if (area > 0).any():
+            tracks.append(dict(prompt=prompt, obj_id=f"{src}{oid}", area=area, prob=prob, tracker_prob=tprob,
+                               box=box, masks=masks, link_score=np.ones(n_frames, np.float32)))
+    return tracks
 
 
 def to_tracks(per_prompt: dict, n_frames: int, min_area_frac: float) -> list[dict]:
-    """Flatten SAM output into object tracks: one dict per (prompt, obj_id) with per-frame arrays.
+    """Raw tracks per (prompt, pass, obj_id). Linking across IDs and passes is done in linking.link_tracks.
 
-    area_frac[t] (0 if absent), prob[t], tracker_prob[t], box[t,4], mask frames kept sparse.
+    c_trk per frame = tracker score when exposed, else the (constant) detection score.
+    Accepts both the new {"main", "redetect"} layout and the old {frame: dets} layout.
     """
     tracks = []
     for text, per in per_prompt.items():
         if text.startswith("_"):
             continue
-        ids = sorted({int(i) for f in per.values() for i in f["obj_ids"]})
-        for oid in ids:
-            area = np.zeros(n_frames, np.float32)
-            prob = np.full(n_frames, np.nan, np.float32)
-            tprob = np.full(n_frames, np.nan, np.float32)
-            box = np.full((n_frames, 4), np.nan, np.float32)
-            masks = {}
-            for t, f in per.items():
-                if t >= n_frames:
-                    continue
-                hit = np.where(f["obj_ids"] == oid)[0]
-                if len(hit):
-                    j = hit[0]
-                    m = f["masks"][j]
-                    a = m.mean()
-                    if a < min_area_frac:
-                        continue
-                    area[t], prob[t], tprob[t], box[t] = a, f["probs"][j], f["tracker_probs"][j], f["boxes"][j]
-                    masks[t] = m
-            if (area > 0).any():
-                tracks.append(dict(prompt=text, obj_id=oid, area=area, prob=prob, tracker_prob=tprob,
-                                   box=box, masks=masks))
+        if "main" in per:
+            tracks += _flatten(per["main"], n_frames, min_area_frac, text, "m")
+            for i, r in enumerate(per.get("redetect", [])):
+                tracks += _flatten(r, n_frames, min_area_frac, text, f"r{i}_")
+        else:
+            tracks += _flatten(per, n_frames, min_area_frac, text, "m")
+    for tr in tracks:
+        tr["c_trk"] = np.where(np.isfinite(tr["tracker_prob"]), tr["tracker_prob"], tr["prob"]).astype(np.float32)
     return tracks

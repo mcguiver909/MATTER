@@ -14,7 +14,7 @@ def scene_split(videos: pd.DataFrame, ratio=(0.7, 0.1, 0.2), seed: int = 0,
     rng = np.random.default_rng(seed)
     v = videos.copy()
     dev_scenes = set(v.loc[v["filename"].isin(dev_filenames or set()), "scene"])
-    order = {"P": 0, "P_out": 1, "HN": 2, "CN": 3, "U": 4}
+    order = {"P": 0, "P_unk": 1, "P_out": 2, "HN": 3, "CN": 4, "U": 5}
     sc = (v.assign(o=v[stratify_col].map(order).fillna(9))
             .groupby("scene")["o"].min().rename("stratum").reset_index())
     sc["dev"] = sc["scene"].isin(dev_scenes)

@@ -22,13 +22,16 @@ perception:
     max_num_objects: 16
     output_prob_thresh: 0.5
     offload_video_to_cpu: true
-    min_area_frac: 0.001                      # 0.10% of the frame (PVBench best setting)
+    min_area_frac: 0.0005                     # extraction keeps masks >= 0.05% (sensitivity grid lower end)
     redetect_every_s: 0.5                     # set to 0 if SAM 3.1 per-frame detection makes it redundant
+    start_frame: best                         # best-visible frame (pass 1) then track both ways; or 'first'
+    max_rechecks: 24                          # crop re-segmentations per video (vanish / appear windows)
   moge:
     repo: Ruicheng/moge-3-vitl
     refine_steps: 0                           # start without refinement; revisit after rigid validation
     fps: 4
     dense_window_s: 1.0                       # +/- around fast-change candidates at native fps
+    max_dense_frames: 120
     use_fp16: true
   raft:
     weights: raft_large
@@ -37,12 +40,14 @@ perception:
   clip: openai/clip-vit-base-patch32
 
 measure:
+  min_object_area: 0.001                      # analysis: objects < 0.10% of the frame excluded (PVBench best setting)
   edge_frac: 0.05                             # "leaving the frame" band
   persistent_check_s: 1.0                     # persistent vanishing check window
   min_gap_frames: 3                           # transient vanishing minimum gap (report measured value)
   tilt_max_deg: 15                            # liquid level valid only below this container tilt
   ransac_iters: 500
   ransac_inlier_px: 0.02                      # in normalised 3D units after scale fix
+  camera_correction: true                     # ablation: false disables the background scale fix
   seed: 0
 
 interaction:
@@ -80,6 +85,10 @@ videomae:
   batch_size: 8
   lr: 1.0e-4
   layer_decay: 0.75
+  weight_decay: 0.05
+  grad_accum: 4                               # batch 8 × 4
+  warmup_epochs: 2
+  drop_path: 0.1
   fp16: true
 
 fusion:
@@ -92,6 +101,7 @@ fusion:
   epochs: 50
   patience: 8
   focal_gamma: 2.0
+  loss: focal                                 # focal | bce (ablation)
   seeds: [0, 1, 2]
 
 eval:

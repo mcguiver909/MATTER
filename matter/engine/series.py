@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import numpy as np
 
-PROXY_OF = {"rigid": "size", "liquid": "level", "liquid_surface": "area"}   # other materials: existence (and 2D area for R-agn)
+PROXY_OF = {"rigid": "size", "liquid": "level", "liquid_surface": "area3d"}   # other materials: existence (and 2D area for R-agn)
 
 
 @dataclass
@@ -40,6 +40,7 @@ class ObjSeries:
     disc: list[Disc] = field(default_factory=list)
     rels: list[Rel] = field(default_factory=list)
     unknown_context: list[tuple[float, float]] = field(default_factory=list)   # eat/heat/melt/mix spans
+    alt: dict = field(default_factory=dict)          # alternative q series for ablations, e.g. {"nocam": q}
 
     @property
     def proxy(self) -> str:
@@ -54,3 +55,19 @@ class ObjSeries:
 
     def in_unknown_context(self, a: float, b: float) -> bool:
         return any(s < b and e > a for s, e in self.unknown_context)
+
+
+def apply_min_area(objs: list, thr: float) -> list:
+    """Analysis-time minimum object area (fraction of the frame, plan §4.1: 0.1%). Extraction keeps masks down to
+    0.05% so that the {0.05, 0.1, 0.5}% sensitivity analysis needs no re-extraction; samples below `thr` are
+    treated as absent (U = 0) and objects never above it are dropped."""
+    from dataclasses import replace
+    out = []
+    for o in objs:
+        low = o.area < thr
+        if low.all():
+            continue
+        if low.any():
+            o = replace(o, present=o.present & ~low, q=np.where(low, np.nan, o.q).astype(np.float32))
+        out.append(o)
+    return out

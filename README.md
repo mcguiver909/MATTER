@@ -1,148 +1,144 @@
-# MATTER — Auditing Material Conservation in Video Generation
+<div align="center">
 
-SKKU Intelligent Vision 기말 프로젝트 코드 (강혜진, 박자연). 실험계획서 **v3.13** 구현.
+# MATTER
 
-MATTER는 생성 영상에서 물질 보존 위반을 찾습니다. 강체가 사라지거나 줄어드는 경우, 액체가 생기거나 없어지는 경우, 붓는데 수위가 그대로인 경우 등입니다. 판정은 학습하지 않고, 고정된(frozen) 인식 모델 출력 위에서 **질량수지 규칙**으로 합니다. 학습하는 부분은 하류 응용(VideoMAE + 융합 분류기) 하나뿐입니다.
+**Matter Matters: Auditing Material Conservation in Video Generation**
+
+Hyejin Kang · Jayeon Park — Sungkyunkwan University, Intelligent Vision (COM3034), Fall 2026
+
+</div>
+
+<p align="center"><img src="docs/overview.png" width="92%" alt="MATTER overview"></p>
+
+Video generators often draw a scene that looks right while the **amount** of what is in it drifts: a fork
+vanishes from a hand, water pours into a cup whose level never rises, a block reappears from nowhere.
+**MATTER** finds these material-conservation violations and reports **which object, when, and how**.
+
+It needs no training. Frozen perception models give each object a quantity that suits its material: relative
+volume a³ for rigid objects, fill level h/H for liquids in containers. Detected interactions (pouring, wiping,
+cutting) set how much change is *admissible*. Anything outside that range becomes an event:
 
 ```
-video ─► frozen perception (SAM 3.1 · MoGe-3 · RAFT · DINOv2 · CLIP)
-      ─► ① material-aware state  x_i(t) = [M, E, N, q, U]   (rigid q=a³, liquid q=h/H)
-      ─► ② interaction relations e_ij=(i,j,k,t_s,t_e,c)  →  admissible change 𝒜=[l,u]
-      ─► ③ residual r = max(l−Δ̃, 0, Δ̃−u) → V1–V6 events (object, time, pattern, Z, C) / Unknown
-      ─► (downstream) 41-d f_MATTER + VideoMAE-B → fusion head F
+violation  (cup / liquid)   V6  "poured for 3.0 s, level did not rise"   t = 5.3 s   Z = 2.9   C = 0.81
 ```
 
-## 저장소 구조
+## Highlights
 
-| 경로 | 내용 |
-|---|---|
-| `matter/data` | 메타데이터 색인, 원본 장면 id, 문장 규칙 라벨(P/P_out/HN/CN/U), 장면 단위 분할 |
-| `matter/perception` | SAM 3.1 추적, MoGe-3 점지도, RAFT 광류, DINOv2/CLIP, 캡션→프롬프트·물질 |
-| `matter/measure` | 강체 a³(RANSAC Umeyama + 배경 스케일 보정), 액체 h/H, 소멸·재등장 확인, **상호작용 검출** |
-| `matter/engine` | 𝒜·잔차·V1–V6·Z·C, CN-train 보정, 규칙 사다리(R-agn→R-full), PVBench 기반 R-pvb |
-| `matter/features.py` | f_MATTER 41차원, Raw-q 21차원, Raw-q⁺ 48차원 |
-| `matter/models` | VideoMAE-B 미세조정·특징 추출, 융합 분류기 F (focal loss) |
-| `matter/diagnostics.py` | 인식 오류 vs 물리 위반: 조작 시험, 사건 근거·원인 1차 분류 |
-| `matter/pipeline.py` | 영상 1개 → 물체별 상태 시계열 (stage A: GPU 인식, stage B: CPU 측정) |
-| `scripts/` | 번호순 실행 스크립트 |
-| `tests/` | CPU 단위 테스트(합성 데이터) — `pytest` |
+- **Material-aware state** x(t) = [material, existence, count, quantity, validity], measured per object with
+  SAM 3.1, MoGe-3, RAFT, DINOv2 and CLIP (all frozen). Monocular depth-scale drift is removed against the static
+  background, so a camera dolly is not read as a shrinking object.
+- **Interaction-conditioned admissible change** 𝒜 = [l, u]. Pouring, wiping and cutting are detected from
+  evidence only, never from their outcome. That is what keeps "poured, but nothing changed" (V6) decidable.
+- **Six temporal patterns** V1–V6 (sudden drop / rise, gradual drop / rise, abnormal recovery, expected change
+  missing), all from a single residual r = max(l − Δ̃, 0, Δ̃ − u).
+- **Calibrated, not tuned.** Every threshold is a quantile of violation-free videos, with a minimum number of
+  source scenes and bootstrap CIs. Weak evidence is reported as *Unknown*, not as "fine".
+- **Drop-in evidence for learned models.** A 41-d summary plugs into a VideoMAE-B classifier (M4) and is
+  compared against the plain VideoMAE baseline (M0) and information-matched controls.
 
-## 서버 준비
+## Installation
 
-Linux 또는 WSL2가 필요합니다. MoGe-3가 Triton 기반 FlexGEMM에 의존하기 때문입니다. 테스트 기준 GPU는 RTX 3090 (24 GB)입니다.
+Linux or WSL2 with an NVIDIA GPU (tested target: RTX 3090, 24 GB). MoGe-3 depends on Triton, so native Windows
+and macOS are not supported.
 
 ```bash
-git clone <this repo> && cd matter
-bash env/setup.sh matter          # python 3.12, torch 2.10.0+cu128, sam3, MoGe (pinned commits)
+git clone <this repo> matter && cd matter
+bash env/setup.sh matter            # Python 3.12, torch 2.10 (CUDA 12.8), SAM 3 and MoGe at pinned commits
 conda activate matter
-hf auth login                     # SAM 3.1은 gated 모델 (접근 승인 필요)
-bash scripts/download_models.sh   # sam3.1, moge-3-vitl, dinov2-small, clip-b/32, videomae-base, RAFT
-python scripts/00_check_env.py --set paths.videos=/data/videos paths.metadata=/data/meta/all_metadata_with_caption.json
+hf auth login                       # SAM 3.1 weights are gated: request access on the model page first
+bash scripts/download_models.sh     # SAM 3.1, MoGe-3, DINOv2-S, CLIP B/32, VideoMAE-B, RAFT, Qwen3-8B
+python scripts/00_check_env.py      # GPUs, packages, model access
 ```
 
-- 모델 가중치는 git에 넣지 않습니다. Hugging Face와 torch 캐시에 내려받습니다.
-- `sam3.use_fa3: false`가 기본입니다. FlashAttention-3는 Hopper GPU용이라 3090에서는 끕니다.
-- 경로는 `configs/default.yaml`의 `paths.*`를 고치거나, 실행할 때마다 `--set paths.videos=...`로 넘기면 됩니다.
+Model weights live in the Hugging Face / torch caches, never in this repository.
 
-## 실행 순서 (계획서 §5.6)
+## Quick start: audit one video
 
 ```bash
-S="--set paths.videos=/data/videos paths.metadata=/data/meta/all_metadata_with_caption.json"
-python scripts/01_build_index.py $S              # 색인 + 원본 장면 id
-python scripts/02_labels_and_splits.py $S        # 문장 규칙 라벨 → 부분집합, 장면 단위 70/10/20 분할
-python scripts/03_first_run.py $S --video <stem> # 0단계: 모델별 시간·최대 GPU 메모리
-python scripts/04_extract.py $S --only configs/pilot16.txt   # 1단계: 시험 실행 16개 (원본 출력 보관)
-python scripts/12_pilot_cards.py $S              # 시험 실행 카드 (q(t), 상호작용 구간, 사건, 근거)
-# 2단계: 통과한 경로부터 전체 추출, GPU 4대 병렬
-for g in 0 1 2 3; do CUDA_VISIBLE_DEVICES=$g python scripts/04_extract.py $S --shard $g --nshards 4 & done; wait
-python scripts/06_calibrate.py $S                # θ, κ, δ_min, ε_M, 기울기, Z 분포 (CN-train만)
-python scripts/07_run_rules.py $S                # 규칙 사다리 + R-pvb, τ_C·τ_video는 검증 데이터로 결정
-python scripts/13_stress_test.py $S --n 30       # 인식 오류 조작 시험 (CN-val)
-python scripts/14_error_attribution.py $S        # 사건 근거표 → 사람 원인 확인 (val)
-python scripts/08_build_features.py $S
-python scripts/09_train_videomae.py $S           # VideoMAE-B 미세조정 + 768-d 특징
-python scripts/10_train_fusion.py $S             # M0 / M0+Raw-q / M0+Raw-q⁺ / M4, seed 3개
-python scripts/11_evaluate.py $S [--gt-events events.csv]   # 설정 동결 뒤 테스트 1회
+python scripts/run_matter_demo.py path/to/video.mp4 \
+    --caption "A person pours water from a kettle into a glass on the table."
 ```
 
-영상 하나만 감사하려면:
-`python scripts/run_matter_demo.py video.mp4 --caption "Water is poured into the cup ..."`
+The output is JSON: a verdict (`violation` / `consistent` / `unknown`), every event with object, material,
+pattern, time, Z (rarity among normal videos) and C (evidence confidence), the detected interactions, and
+coverage. It uses the thresholds calibrated in step 4 below.
 
-`work/` 아래 결과물: `index.pkl`, `videos.pkl`, `series/<id>.pkl`, `calib/thresholds_*.pkl`, `results/*.pkl|csv|json`, `pilot_cards/`
+## Reproducing the experiments
 
-## 무엇을 학습하고 무엇을 보정하나
+Point the scripts at the Physion-Eval release (videos are not redistributed here):
 
-| 부분 | 방식 | 데이터 |
+```bash
+S="--set paths.videos=/data/physion_eval/videos paths.metadata=/data/physion_eval/meta/all_metadata_with_caption.json"
+```
+
+| Step | Command | What it does |
 |---|---|---|
-| 인식 모델 5종 | 고정 (학습 없음) | — |
-| 상태·상호작용·𝒜·r·V1–V6·41차원 특징 | 규칙 | — |
-| θ, κ, δ_min, ε_M, 기울기, Z 분포 | 분위수 보정 | CN-train (장면 수 하한 100 / 50, 미달 키는 합치지 않고 Unknown) |
-| τ_C ∈ {0.3, 0.5, 0.7}, τ_video (FPR ≤ 10%) | 값 선택 | val |
-| VideoMAE-B, 융합 분류기 F | 학습 | train / val |
+| 1 | `python scripts/01_build_index.py $S` | index of 9,569 videos, 2,269 source scenes |
+| 2 | `python scripts/02b_llm_statement_labels.py $S` | label each expert sentence (conservation? pattern? material?) with a local LLM |
+|   | `python scripts/02_labels_and_splits.py $S` | subsets P / P-unknown / P-out / HN / CN / U, 70/10/20 split by source scene |
+| 3 | `python scripts/04_extract.py $S --only configs/pilot16.txt`<br>`python scripts/12_pilot_cards.py $S` | pilot run: 16 videos, result cards per module |
+|   | `python scripts/04_extract.py $S --shard g --nshards 4` (one per GPU) | full extraction, about 8,000 videos (settings are frozen at the first full run) |
+|   | `python scripts/05b_resolve_p_unknown.py $S` | assign "material not stated" violations from the materials seen in the video |
+| 4 | `python scripts/06_calibrate.py $S` | thresholds from violation-free training videos, plus a per-combination sample-count table |
+| 5 | `python scripts/07_run_rules.py $S` | rule engines and baselines; τ_C and τ_video chosen on validation |
+| 6 | `python scripts/08_build_features.py $S --caption`<br>`python scripts/09_train_videomae.py $S --task e3` (and `--task e4`)<br>`python scripts/10_train_fusion.py $S` (and `--task e4`) | features, VideoMAE-B fine-tuning, fusion models (3 seeds) |
+| 7 | `python scripts/11_evaluate.py $S --gt-events work/results/gt_events_test.csv` | test-set report, run once |
 
-## 설계 세부 (리뷰 질문에 대한 답)
+Optional analyses: `13_stress_test.py` (known-answer perturbations), `14_error_attribution.py` (cause of each
+event), `17_build_gt_events.py` (event ground truth for E5), `18_sensitivity.py`, `19_diagnostics.py`
+(generator × material × pattern, best-of-N), `20_real_videos.py` (false alarms on real footage).
 
-**1. 인식 오류와 물리 위반의 구분**
-- **판정 전에 걸러냄**: 소멸은 다음 중 하나라도 해당하면 "확인 안 됨(Unknown)"입니다.
-  - 다른 트랙에 가려짐
-  - 화면 가장자리에서 사라짐
-  - 같은 이름으로 재검출됨
-- **강체 크기 보정**: 강체 크기는 배경 점의 similarity 변환 스케일로 나눕니다. 그래서 MoGe의 장면 전체 스케일 드리프트가 상쇄됩니다 (`tests/test_measure.py`).
-- **신뢰도 C와 정상 보정**:
-  - C = min(c_trk, c_obs, c_meas, c_int) < τ_C인 사건은 점수에서 빠집니다.
-  - θ는 정상 영상의 측정 잡음 분포에서 정합니다.
-- **조작 시험 (`13_stress_test.py`)**: 정답이 정의상 정해진 입력으로 인식 오류율을 직접 잽니다.
+Long jobs survive a dropped SSH connection inside `tmux` (`tmux new -s matter`, detach with `Ctrl-b d`).
 
-  | 조작 | 기대 결과 |
-  |---|---|
-  | 줌 | q ≈ 1, 위반 없음 |
-  | 점지도 스케일 잡음 | q ≈ 1 |
-  | 추적되지 않는 가림막 | V1/V5 아님 |
-  | 물체 지우기 | V1 |
-- **사건 근거표 (`14_error_attribution.py`)**: 사건마다 근거 값을 저장합니다. 원인은 AI가 1차로 분류하고 사람이 확인합니다. 분류: 추적 / 깊이 스케일 / 수위 측정 / 상호작용 / 위반 후보.
+## What is compared
 
-**2. 상호작용 검출 (`matter/measure/interaction.py`)**
-
-공통 결합 규칙:
-1. 프레임별 증거 점수를 계산합니다.
-2. 모든 조건이 동시에 만족해야 합니다 (AND = min).
-3. 0.2초 이하로 끊긴 구간은 잇습니다.
-4. 최소 지속시간 이상인 구간이 [t_s, t_e)가 됩니다.
-5. c = min(구간 내 점수 중앙값, 충족 비율)
-
-| 종류 | 증거 | 역할 부호 |
+| | Model | Idea |
 |---|---|---|
-| 따르기 | 물줄기 마스크가 두 용기에 닿음, 위쪽 용기 기울기 > 20° 또는 수도꼭지·드리퍼. 물줄기 마스크가 없으면 두 용기 사이 아래 방향 광류를 쓰되 c ≤ 0.4 (𝒜는 넓히고 V6는 Unknown) | 출처 액체 −1, 받는 액체 +1 |
-| 닦기 | 도구–액체 2D 접촉 + 깊이 차 ≤ 5% + 도구 이동 | −1 |
-| 자르기 | 칼–물체 접촉 + 칼 마스크 광류가 물체 쪽을 향함 | 개수 변화 |
+| Rule engines | **R-full (MATTER)** | material-aware quantities + material thresholds + interaction-conditioned 𝒜 + V6 |
+| | R-mat → R-mat-obs → R-agn | ablation ladder: remove interactions, then material thresholds, then material quantities |
+| | R-pvb, R-pvb-cal | PVBench's object checks (size CV, count jumps) as published, and on MATTER's calibrated measurements |
+| Learned | **M0** | VideoMAE-B fine-tuned on the same labels (the course baseline) |
+| | **M4** | M0 + the 41-d MATTER summary |
+| | M0+Raw-q, M0+Raw-q⁺, M0+Cap, M0+Qual, M3 | controls: raw quantities, same raw information without rules, caption only, measurement quality only, no interactions |
 
-결과(수위 상승, 조각 증가)는 증거로 쓰지 않습니다. 결과를 증거로 쓰면 "부었는데 안 늘었다"를 판정할 수 없게 됩니다.
+Tasks: E1 P vs clean, E2 P vs other physics errors, **E3 P vs both (main)**, E4 any violation vs clean, and
+E5 event-level matching (time / pattern / object). The main metric is AUROC, with AP, an operating point fixed on
+validation, and scene-level bootstrap CIs. Rule engines are scored on the full test set (Unknown = no evidence)
+and on their common evaluable subset.
 
-**3. V6와 잔차**
-
-V6는 별도 규칙이 아니라 같은 잔차 식을 원인 구간 전체(D ≥ 2초) 하나의 창에 적용한 것입니다.
+## Repository layout
 
 ```
-r_V6 = max(δ_min(D, role) − σΔ_D, 0, σΔ_D − (κD + θ)),   V6 ⇔ σΔ_D < δ_min
+matter/
+  perception/   SAM 3.1 tracking (+ tracker scores, best start frame, crop re-check), ID linking, MoGe-3, RAFT, DINOv2/CLIP, prompts
+  measure/      rigid a³ with background scale fix, liquid h/H, existence checks, pour / wipe / cut detection
+  engine/       admissible change, residuals, V1–V6, Z and C, calibration, rule engines and baselines
+  data/         index, sentence labels (LLM and keyword rules), source-scene splits
+  models/       VideoMAE-B fine-tuning (+ drop path), fusion head (focal loss)
+  eval/         AUROC / AP / operating point, event matching, scene bootstrap
+  pipeline.py   video -> per-object series      features.py   fixed-length summaries
+  diagnostics.py   stress tests and evidence for error analysis
+scripts/        numbered steps 00–20 and the demo
+tools/          review_viewer.html (label check), annotate.html (optional measurement marks)
+configs/        default.yaml, pilot list, excluded files
+tests/          CPU tests on synthetic data (python -m pytest)
+docs/           PLAN_AUDIT.md (plan item -> code), figures
 ```
 
-- **일반 창**: 받는 쪽은 l = −θ라서 수위가 그대로여도 r = 0입니다. 짧은 창에서는 정상일 수 있기 때문입니다.
-- **V6 창**: l = δ_min이라서 "안 늘었음"이 잔차로 잡힙니다.
-- **Unknown이 되는 조건**:
-  - 보정 키가 부족함
-  - **δ_min ≤ ε_M** (하한이 측정 잡음 안에 있음)
-  - l > u
-- 붓는 쪽은 −Δ로 검사하고 키를 따로 둡니다.
-- 받는 쪽이 줄어드는 경우(역방향)는 V1/V3로 잡히고 `reverse` 꼬리표가 붙습니다.
-- 참고: δ_min이 정상 따르기 누적 변화의 5번째 백분위수이므로, 정상 따르기 관계의 약 5%는 V6 후보가 됩니다. 이 후보들은 Z가 낮아 τ_video에서 걸러지며, 오탐률은 보고서에 적습니다.
+## Notes
 
-## 알려진 주의점
+- **SAM 3.1 scores.** `out_probs` in the official video API is the score at first detection, not a per-frame
+  confidence. The wrapper exposes the tracker's per-frame score and uses it as tracking confidence.
+- **Labels.** Physion-Eval provides "physics violation: yes / no" and a free-text expert explanation. Whether a
+  violation concerns *conservation*, and of which material, is extracted from that text by a local LLM. A
+  40-sentence human check (`02c_check_sheet.py`, `tools/review_viewer.html`) reports its accuracy.
+- **Excluded file.** One Kling 2.5 video is truncated to 1.25 s (`configs/bad_videos.txt`).
+- **Not yet run on GPU.** The perception wrappers follow the official code at the pinned commits. The CPU tests
+  cover measurement, interactions, engine, features, evaluation and script wiring on synthetic data.
 
-- **원본 장면 수**: 파일명 규칙(`<scene>_processed_[s|v|k|h|w]`, `<scene>_i2v_a14b*`)으로 묶으면 2,269개입니다. 계획서와 논문 초안에는 4,179개로 적혀 있습니다. 분할을 동결하기 전에 묶는 규칙을 확정하고 문서 숫자를 맞춰야 합니다 (`01_build_index.py`가 실제 수를 출력합니다).
-- **SAM 3.1 점수**: SAM 3.1 비디오 API가 내주는 객체별 점수(`out_probs`)를 c_trk로 씁니다. 별도의 tracker 점수는 버전에 따라 노출되지 않을 수 있습니다 (`sam3_tracker.py` 참고).
-- **확인되지 않은 부분**: 실제 GPU 실행은 아직 하지 않았습니다. 인식 모델 래퍼 API는 공식 저장소 코드를 기준으로 맞췄지만, 3단계(첫 실행)에서 확인해야 합니다. CPU 테스트가 다루는 범위는 측정·상호작용·엔진·특징·평가·스크립트 연결입니다.
-- **원본 출력 보관**: 원본 점지도는 시험 실행 16개와 `--keep-raw` 목록에만 남깁니다 (영상당 수백 MB).
+## Acknowledgements and licences
 
-## 라이선스와 데이터
-
-`THIRD_PARTY.md`를 보세요. Physion-Eval 영상과 메타데이터는 이 저장소에 넣지 않습니다(재배포 금지). VideoMAE 가중치는 CC BY-NC 4.0이라 비상업 연구 용도로만 씁니다.
+Physion-Eval (PhysionLabs), SAM 3 / 3.1 (Meta, SAM License), MoGe (Microsoft, MIT), RAFT (torchvision),
+DINOv2 (Apache-2.0), CLIP (MIT), VideoMAE (CC BY-NC 4.0, non-commercial use only), PVBench (logic
+re-implemented, MIT; see its patent notice), Qwen3 (Apache-2.0), SheetJS (Apache-2.0). See
+[THIRD_PARTY.md](THIRD_PARTY.md). The name MATTER is unrelated to the CVPR 2022 method of the same name.

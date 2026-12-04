@@ -1,28 +1,33 @@
-"""Perception + measurement for every video in range (shardable over GPUs), one pickle per video.
+"""Perception + measurement for every video in the processing range (shardable over GPUs), one pickle per video.
 
-  CUDA_VISIBLE_DEVICES=0 python scripts/04_extract.py --shard 0 --nshards 4 &
-  CUDA_VISIBLE_DEVICES=1 python scripts/04_extract.py --shard 1 --nshards 4 &  ...
+  CUDA_VISIBLE_DEVICES=0 python scripts/04_extract.py --shard 0 --nshards 4 &   (one per GPU)
 
-Raw point maps / flows are kept only for the keep list (pilot + measurement-validation videos, plan §5.6).
+Processing range (plan §3): P + P_unk + CN + HN (U and P_out excluded). The first full run records the
+extraction settings (plan §3 '설정 동결'); later runs refuse changed settings unless --allow-change --note.
+Raw perception outputs are kept only for the keep list (pilot + measurement-validation videos, plan §4.4).
 """
 import pickle
 import traceback
 from pathlib import Path
-from _common import parser, setup, videos, series_path, work_dir, dev_filenames
+from _common import parser, setup, videos, series_path, work_dir, dev_filenames, freeze_check
 from matter.pipeline import Models, perceive, measure, save
 
 p = parser(__doc__)
 p.add_argument("--shard", type=int, default=0)
 p.add_argument("--nshards", type=int, default=1)
-p.add_argument("--subsets", default="P,P_out,HN,CN", help="processing range (plan §3)")
-p.add_argument("--only", default=None, help="text file of video ids / stems to process (e.g. configs/pilot16.txt)")
+p.add_argument("--subsets", default="P,P_unk,HN,CN")
+p.add_argument("--only", default=None, help="text file of stems (e.g. configs/pilot16.txt); skips the freeze check")
 p.add_argument("--keep-raw", default=None, help="text file of stems whose raw perception output is kept")
+p.add_argument("--allow-change", action="store_true")
+p.add_argument("--note", default="")
 a, cfg = setup(p)
 V = videos(cfg)
 V = V[V["subset"].isin(a.subsets.split(",")) & (V["video_path"].fillna("") != "")]
 if a.only:
     names = {l.strip().replace(".mp4", "") for l in Path(a.only).read_text().splitlines() if l.strip()}
     V = V[V["video_id"].isin(names) | V["filename"].isin(names)]
+else:
+    print("frozen settings:", freeze_check(cfg, a.allow_change, a.note))
 keep = dev_filenames(cfg) | ({l.strip() for l in Path(a.keep_raw).read_text().splitlines()} if a.keep_raw else set())
 V = V.sort_values("video_id").iloc[a.shard::a.nshards]
 M = Models(cfg)
@@ -33,8 +38,7 @@ for _, row in V.iterrows():
         continue
     try:
         P = perceive(row, M, cfg)
-        res = measure(row, P, cfg)
-        save(res, out)
+        save(measure(row, P, cfg), out)
         if row["filename"] in keep:
             with open(work_dir(cfg, "raw") / f"{row['video_id']}.pkl", "wb") as f:
                 pickle.dump(P, f)

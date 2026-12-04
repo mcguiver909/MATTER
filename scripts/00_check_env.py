@@ -30,6 +30,7 @@ check("transformers", lambda: __import__("transformers").__version__)
 check("torchvision RAFT", lambda: __import__("torchvision.models.optical_flow", fromlist=["raft_large"]).raft_large.__name__)
 check("triton (MoGe-3 FlexGEMM path)", lambda: __import__("triton").__version__)
 check("opencv", lambda: __import__("cv2").__version__)
+check("spaCy en_core_web_sm (optional)", lambda: __import__("spacy").load("en_core_web_sm").meta["version"])
 
 
 def hf_access(repo):
@@ -40,7 +41,7 @@ def hf_access(repo):
 
 
 for repo in ("facebook/sam3.1", cfg["perception"]["moge"]["repo"], cfg["perception"]["dinov2"],
-             cfg["perception"]["clip"], cfg["videomae"]["repo"]):
+             cfg["perception"]["clip"], cfg["videomae"]["repo"], "Qwen/Qwen3-8B"):
     check(f"HF {repo}", hf_access(repo))
 print("use_fa3 =", cfg["perception"]["sam3"]["use_fa3"], "(keep false on RTX 3090 / Ampere)")
 print("ALL OK" if ok else "Some checks failed (see above)")

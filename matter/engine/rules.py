@@ -14,7 +14,7 @@ R-pvb reproduces PVBench's public code (KSZG-11/PVBench @ 2fe76a9):
 """
 from __future__ import annotations
 import numpy as np
-from .core import detect, video_score, checkable
+from .core import detect, video_score, checkable, q1_filter, z_is_capped, EXEMPT
 from .series import ObjSeries
 
 VARIANTS = {
@@ -22,23 +22,101 @@ VARIANTS = {
     "R-mat-obs": dict(proxy=None, pooled_material=True, use_relations=False, use_v6=False, material_semantics=False),
     "R-mat":     dict(proxy=None, pooled_material=False, use_relations=False, use_v6=False, material_semantics=True),
     "R-full":    dict(proxy=None, pooled_material=False, use_relations=True, use_v6=True, material_semantics=True),
+    # M4 item ablations (plan §5.3): remove one factor from R-full at a time
+    "abl-nomat":     dict(proxy=None, pooled_material=True, use_relations=True, use_v6=True, material_semantics=False),
+    "abl-noI":       dict(proxy=None, pooled_material=False, use_relations=True, use_v6=False, material_semantics=True,
+                          role_free=True),
+    "abl-noV6":      dict(proxy=None, pooled_material=False, use_relations=True, use_v6=False, material_semantics=True),
+    "abl-nocam":     dict(proxy=None, pooled_material=False, use_relations=True, use_v6=True, material_semantics=True,
+                          q_variant="nocam"),
 }
+# calibration family used by each variant (scripts/06_calibrate.py); R-agn's α is chosen on validation
+FAMILY = {"R-agn": "agn", "R-agn-strict": "agn_strict", "R-agn-loose": "agn_loose", "R-mat-obs": "pooled",
+          "R-mat": "mat", "R-full": "mat", "abl-nomat": "pooled", "abl-noI": "mat", "abl-noV6": "mat",
+          "abl-nocam": "mat_nocam"}
+# R-agn-strict / -loose (diagnostic, plan §5.1): same as R-agn with a fixed low / high θ
+AGN_FIXED_ALPHA = {"agn_strict": 0.10, "agn_loose": 0.001}
+AGN_ALPHA_GRID = (0.001, 0.005, 0.01, 0.05, 0.10)
 
 
-def run_variant(name: str, series_by_video: dict, th, cfg: dict, tau_c: float):
-    v = VARIANTS[name]
+def base_variant(name: str) -> str:
+    return "R-agn" if name.startswith("R-agn") else name
+
+
+def run_objects(objs, th, cfg, name: str, tau_c: float | None = None):
+    """Engine on all objects of one video -> (events, check_conf per object, checkable set, #Q1 segments, #exempt)."""
+    v = VARIANTS[base_variant(name)]
+    evs, conf, chk, q1, exempt = [], [], set(), 0, 0
+    for s in objs:
+        if v["material_semantics"] and s.material in EXEMPT:
+            exempt += 1
+            continue
+        e, c = detect(s, th, cfg, use_relations=v["use_relations"], use_v6=v["use_v6"],
+                      proxy=v["proxy"], material_semantics=v["material_semantics"],
+                      role_free=v.get("role_free", False), q_variant=v.get("q_variant"))
+        evs += e
+        conf.append(c)
+        chk |= checkable(s, th, cfg, v["use_relations"], v["use_v6"], v["proxy"], v["material_semantics"])
+        proxy = v["proxy"] or s.proxy
+        if proxy in ("size", "level", "area", "area3d"):
+            q1 += q1_filter(s, th, cfg, proxy)[2]
+    return evs, conf, chk, q1, exempt
+
+
+def run_variant(name: str, series_by_video: dict, th, cfg: dict, tau_c: float, mode: str = "max"):
     out = {}
     for vid, objs in series_by_video.items():
-        evs, conf, chk = [], [], set()
-        for s in objs:
-            e, c = detect(s, th, cfg, use_relations=v["use_relations"], use_v6=v["use_v6"],
-                          proxy=v["proxy"], material_semantics=v["material_semantics"])
-            evs += e
-            conf += c
-            chk |= checkable(s, th, cfg, v["use_relations"], v["use_v6"], v["proxy"])
-        score, cov = video_score(evs, conf, tau_c)
-        out[vid] = dict(score=score, events=evs, coverage=cov, checkable=chk)
+        evs, conf, chk, q1, exempt = run_objects(objs, th, cfg, name)
+        score, cov = video_score(evs, conf, tau_c, mode)
+        cov.update(exempt=exempt)
+        out[vid] = dict(score=score, events=evs, coverage=cov, checkable=chk, check_conf=conf, q1_segments=q1)
     return out
+
+
+def z_tie_rate(events, th) -> float:
+    """Share of continuous events whose Z sits at the cap log10(n+1), i.e. r beyond every normal window of its
+    key (plan §4.3: report the tie rate; within one indicator events are ordered by r). Discrete events excluded."""
+    caps = {}
+    for k, v in th.null.items():
+        caps.setdefault(k[2] if len(k) > 2 else None, set()).add(round(float(np.log10(len(v) + 1)), 9))
+    cont = [e for e in events if np.isfinite(e.r) and np.isfinite(e.Z)]
+    if not cont:
+        return 0.0
+    return float(np.mean([round(float(e.Z), 9) in caps.get(e.pattern, set()) for e in cont]))
+
+
+# ------------------------------------------------------------------ R-pvb-cal (PVBench-style checks on MATTER data)
+def pvb_cal_scores(objs, counts: dict, th_cal: dict) -> dict:
+    """PVBench-style checks computed on MATTER measurements with data-calibrated thresholds (plan §5.1):
+    size check = coefficient of variation of rigid q (a³, depth-corrected) per object; count check = number of
+    frames where a name's count N_k(t) jumps by >= 1 with U^N = 1. Each is turned into an exceedance score
+    relative to the CN-train (1−α) quantile stored in th_cal. Returns dict(score, cv, jumps)."""
+    cvs = [float(np.nanstd(o.q) / max(np.nanmean(o.q), 1e-9)) for o in objs
+           if o.material == "rigid" and np.isfinite(o.q).sum() >= 3]
+    cv = max(cvs) if cvs else np.nan
+    jumps = 0
+    for name, (N, UN) in (counts or {}).items():
+        N = np.asarray(N, float)
+        ok = np.asarray(UN, bool)
+        d = np.abs(np.diff(N)) >= 1
+        jumps = max(jumps, int((d & ok[1:] & ok[:-1]).sum()))
+    parts = []
+    if np.isfinite(cv) and th_cal.get("cv"):
+        parts.append(cv / th_cal["cv"])
+    if th_cal.get("jumps") is not None:
+        parts.append(jumps / max(th_cal["jumps"], 1))
+    return dict(score=float(max(parts)) if parts else np.nan, cv=cv, jumps=jumps)
+
+
+def calibrate_pvb_cal(cn_data: dict, alpha: float = 0.01) -> dict:
+    cvs, js = [], []
+    for d in cn_data.values():
+        r = pvb_cal_scores(d["objs"], d.get("counts", {}), {})
+        if np.isfinite(r["cv"]):
+            cvs.append(r["cv"])
+        js.append(r["jumps"])
+    return dict(cv=float(np.quantile(cvs, 1 - alpha)) if cvs else None,
+                jumps=float(np.quantile(js, 1 - alpha)) if js else None)
 
 
 # ------------------------------------------------------------------ PVBench-derived baseline

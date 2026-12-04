@@ -1,0 +1,96 @@
+"""Label-review statistics. v3.14 default: --check (40-statement check of the LLM extraction): accuracy,
+precision, recall, κ (human vs LLM) and the keyword rules' accuracy on the same items. The older 200-statement
+and 60-video reviews (optional) are still supported:
+
+Sentence review 200 (MATTER_보존검수_200_AI초안.xlsx):
+  * human final label = A or B column (shared rows: agreed value; disagreements listed for adjudication)
+  * Cohen's κ between A and B on the 40 shared rows (and human–AI agreement, reported separately)
+  * precision of the keyword rule ("conservation" strata vs human Y), recall on the non-P strata
+  * share of AI drafts kept vs changed; statement-quality distribution if 설명_품질 was filled
+Video review 60 (MATTER_영상단위검수_60_AI초안.xlsx):
+  * weighted estimates (stratum size / sample size) with stratified-bootstrap 95% CIs of: in-scope violation
+    share in P, in-scope share hiding in P_out, HN contamination (in-scope violation among HN)
+"""
+import json
+import numpy as np
+import pandas as pd
+from _common import parser, setup, wd
+
+p = parser(__doc__)
+p.add_argument("--check", default=None, help="llm_label_check_40.xlsx filled by a person (v3.14 default)")
+p.add_argument("--sentences", default=None, help="optional: the 200-statement review sheet")
+p.add_argument("--videos", default=None)
+a, cfg = setup(p)
+
+
+def kappa(x, y):
+    x, y = np.asarray(x), np.asarray(y)
+    cats = sorted(set(x) | set(y))
+    po = np.mean(x == y)
+    pe = sum(np.mean(x == c) * np.mean(y == c) for c in cats)
+    return float((po - pe) / (1 - pe)) if pe < 1 else 1.0
+
+
+def col(df, prefix):
+    return next(c for c in df.columns if c.startswith(prefix))
+
+
+res = {}
+if a.check:
+    Cs = pd.read_excel(a.check, sheet_name="확인").merge(pd.read_excel(a.check, sheet_name="answers"), on="no")
+    h = Cs[col(Cs, "사람_보존위반")]
+    ok = h.isin(["Y", "N"])
+    hy = (h[ok] == "Y").to_numpy()
+    ly = (Cs.loc[ok, "llm_conservation"] == "yes").to_numpy()
+    ry = Cs.loc[ok, "rule_conservation"].astype(bool).to_numpy()
+    tp = int((hy & ly).sum())
+    res["llm_check"] = dict(n=int(ok.sum()), unsure=int((~ok).sum()), accuracy=float((hy == ly).mean()),
+                            precision=tp / max(ly.sum(), 1), recall=tp / max(hy.sum(), 1),
+                            kappa=kappa(hy, ly), rule_accuracy_same_items=float((hy == ry).mean()))
+if a.sentences is None:
+    import json as _j
+    _j.dump(res, open(wd(cfg, "results") / "review_stats.json", "w"), indent=2, ensure_ascii=False, default=float)
+    print(_j.dumps(res, indent=2, ensure_ascii=False, default=float))
+    raise SystemExit
+S = pd.read_excel(a.sentences, sheet_name="검수")
+cA, cB = col(S, "A_보존위반"), col(S, "B_보존위반")
+S["human"] = np.where(S["검수자"] == "B", S[cB], S[cA])
+shared = S[S["검수자"] == "A+B"].dropna(subset=[cA, cB])
+if len(shared):
+    res["kappa_A_B"] = kappa(shared[cA], shared[cB])
+    res["shared_n"] = int(len(shared))
+    S.loc[shared.index, "human"] = np.where(shared[cA] == shared[cB], shared[cA], "불일치")
+    res["shared_disagreements"] = shared.loc[shared[cA] != shared[cB], "no"].tolist()
+lab = S.dropna(subset=["human"])
+lab = lab[lab["human"].isin(["Y", "N"])]
+rule_pos = lab["층"].str.startswith("P_") | lab["층"].isin(["V6만"])
+res["rule_precision"] = float((lab.loc[rule_pos, "human"] == "Y").mean()) if rule_pos.any() else None
+res["missed_by_rule_rate_in_nonP"] = float((lab.loc[~rule_pos, "human"] == "Y").mean()) if (~rule_pos).any() else None
+by_stratum = lab.groupby("층")["human"].apply(lambda s: float((s == "Y").mean())).to_dict()
+res["human_Y_rate_by_stratum"] = by_stratum
+ai = lab.dropna(subset=["AI_보존위반"])
+ai = ai[ai["AI_보존위반"].isin(["Y", "N"])]
+if len(ai):
+    res["ai_kept_rate"] = float((ai["AI_보존위반"] == ai["human"]).mean())
+    res["kappa_human_AI"] = kappa(ai["human"], ai["AI_보존위반"])
+if "설명_품질" in S and S["설명_품질"].notna().any():
+    res["statement_quality"] = S["설명_품질"].value_counts(normalize=True).round(3).to_dict()
+
+if a.videos:
+    Vd = pd.read_excel(a.videos, sheet_name="검수")
+    yv, ys = col(Vd, "사람_보존위반"), col(Vd, "사람_범위안")
+    Vd = Vd.dropna(subset=[yv])
+    Vd["inscope_viol"] = (Vd[yv] == "Y") & (Vd[ys] == "Y")
+    wcol = col(Vd, "표본가중치")
+    rng = np.random.default_rng(0)
+
+    def est(df):
+        return float(np.average(df["inscope_viol"], weights=df[wcol])) if len(df) else np.nan
+
+    for stratum, name in (("P", "P_inscope_share"), ("P_out", "P_out_inscope_share"), ("HN", "HN_contamination")):
+        d = Vd[Vd["층"] == stratum]
+        boots = [est(d.sample(len(d), replace=True, random_state=int(rng.integers(1e9)))) for _ in range(2000)] if len(d) else []
+        res[name] = dict(n=int(len(d)), estimate=est(d),
+                         ci=[float(np.nanquantile(boots, .025)), float(np.nanquantile(boots, .975))] if boots else None)
+json.dump(res, open(wd(cfg, "results") / "review_stats.json", "w"), indent=2, ensure_ascii=False, default=float)
+print(json.dumps(res, indent=2, ensure_ascii=False, default=float))

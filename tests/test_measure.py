@@ -85,7 +85,7 @@ def test_occlusion_and_edge_block_verification():
     occ[95] = True
     tr = detect_transitions(p, fps, box, occ, np.zeros(T))
     assert not tr[0].verified and tr[0].reason == "occluded"
-    box[:, 0] = 0.96
+    box[:, 0] = np.linspace(0.80, 0.96, T)          # moving toward the right edge, then gone
     tr = detect_transitions(p, fps, box, np.zeros(T, bool), np.zeros(T))
     assert not tr[0].verified and tr[0].reason == "edge"
 

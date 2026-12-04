@@ -1,7 +1,9 @@
 """VideoMAE-B starting-point model M0 (MCG-NJU/videomae-base, Kinetics-400 self-supervised pre-training).
 
-Fine-tuned on "conservation violation (P) vs rest" (E1–E3 share this model), then frozen; the 768-d
-[CLS-mean] feature of every video is stored for the fusion head. Licence: CC BY-NC 4.0 (non-commercial).
+Fine-tuned once per label definition (plan §4.4): "conservation violation (P) vs rest" for E1–E3 and
+"violation vs normal" for E4; then frozen, and the 768-d mean-pooled feature of every video is stored for the
+fusion head. Settings: 16 frames 224², AdamW lr 1e-4, layer decay 0.75, weight decay 0.05, batch 8 × grad
+accumulation 4, 15 epochs with 2 warm-up epochs, drop path 0.1, fp16. Licence: CC BY-NC 4.0 (non-commercial).
 """
 from __future__ import annotations
 import numpy as np
@@ -41,6 +43,35 @@ class ClipDataset:
         return x, torch.tensor(float(self.y[i]))
 
 
+def add_drop_path(model, rate: float):
+    """Stochastic depth on both residual branches of every encoder layer (HF VideoMAE has none built in).
+    Rates rise linearly from 0 to `rate` over the layers, as in the original VideoMAE recipe."""
+    import types
+    import torch
+    layers = model.videomae.encoder.layer
+    n = len(layers)
+
+    def drop(x, p, training):
+        if not training or p <= 0:
+            return x
+        keep = torch.rand((x.shape[0],) + (1,) * (x.dim() - 1), device=x.device, dtype=x.dtype) >= p
+        return x * keep / (1 - p)
+
+    for i, layer in enumerate(layers):
+        p = rate * i / max(n - 1, 1)
+
+        def forward(self, hidden_states, *args, _p=p, **kwargs):
+            a = self.attention(self.layernorm_before(hidden_states), *args, **kwargs)
+            a = a[0] if isinstance(a, tuple) else a
+            hidden_states = hidden_states + drop(a, _p, self.training)
+            x = self.intermediate(self.layernorm_after(hidden_states))
+            x = self.output.dropout(self.output.dense(x))
+            return hidden_states + drop(x, _p, self.training)
+
+        layer.forward = types.MethodType(forward, layer)
+    return model
+
+
 def layer_decay_groups(model, lr, decay, wd=0.05):
     n_layers = model.config.num_hidden_layers
     groups = {}
@@ -67,31 +98,36 @@ def finetune(train_paths, train_y, val_paths, val_y, cfg: dict, out_dir: str):
     c = cfg["videomae"]
     dev = torch.device("cuda")
     proc = VideoMAEImageProcessor.from_pretrained(c["repo"])
-    model = VideoMAEForVideoClassification.from_pretrained(c["repo"], num_labels=1).to(dev)
+    model = add_drop_path(VideoMAEForVideoClassification.from_pretrained(c["repo"], num_labels=1),
+                          c.get("drop_path", 0.1)).to(dev)
     tr = DataLoader(ClipDataset(train_paths, train_y, proc, c["num_frames"], c["size"]), batch_size=c["batch_size"],
                     shuffle=True, num_workers=4, drop_last=True)
     va = DataLoader(ClipDataset(val_paths, val_y, proc, c["num_frames"], c["size"]), batch_size=c["batch_size"],
                     num_workers=4)
-    opt = torch.optim.AdamW(layer_decay_groups(model, c["lr"], c["layer_decay"]))
-    steps = c["epochs"] * len(tr)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[g["lr"] for g in opt.param_groups], total_steps=steps,
-                                                pct_start=0.1)
+    opt = torch.optim.AdamW(layer_decay_groups(model, c["lr"], c["layer_decay"], c.get("weight_decay", 0.05)))
+    accum = int(c.get("grad_accum", 4))
+    steps = max(1, c["epochs"] * len(tr) // accum)
+    warm = max(1, c.get("warmup_epochs", 2) * len(tr) // accum)
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda k: (k + 1) / warm if k < warm else 0.5 * (1 + np.cos(np.pi * (k - warm) / max(steps - warm, 1))))
     scaler = torch.cuda.amp.GradScaler(enabled=c["fp16"])
     pos = float(np.mean(train_y))
     pw = torch.tensor((1 - pos) / max(pos, 1e-6), device=dev)
     best = -1
     for ep in range(c["epochs"]):
         model.train()
-        for x, y in tr:
+        opt.zero_grad()
+        for it, (x, y) in enumerate(tr):
             x, y = x.to(dev), y.to(dev)
             with torch.autocast("cuda", enabled=c["fp16"]):
                 logit = model(pixel_values=x).logits.squeeze(-1)
-                loss = torch.nn.functional.binary_cross_entropy_with_logits(logit.float(), y, pos_weight=pw)
-            opt.zero_grad()
+                loss = torch.nn.functional.binary_cross_entropy_with_logits(logit.float(), y, pos_weight=pw) / accum
             scaler.scale(loss).backward()
-            scaler.step(opt)
-            scaler.update()
-            sched.step()
+            if (it + 1) % accum == 0 or it + 1 == len(tr):
+                scaler.step(opt)
+                scaler.update()
+                opt.zero_grad()
+                sched.step()
         model.eval()
         ls, ys = [], []
         with torch.no_grad(), torch.autocast("cuda", enabled=c["fp16"]):

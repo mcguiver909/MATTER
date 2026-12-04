@@ -88,6 +88,17 @@ def rule_labels(meta: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         if r.conservation:
             by_vid[r.video_id].add(r.material)
             pats[r.video_id].update(r.patterns)
+    return S, video_subsets(meta, S, suffix="rule")
+
+
+def video_subsets(meta: pd.DataFrame, S: pd.DataFrame, suffix: str = "rule") -> pd.DataFrame:
+    """Statement labels (conservation, material, patterns) -> video subsets P / P_unk / P_out / HN / CN / U."""
+    by_vid = defaultdict(set)
+    pats = defaultdict(set)
+    for r in S.itertuples():
+        if r.conservation:
+            by_vid[r.video_id].add(r.material)
+            pats[r.video_id].update(r.patterns)
     explained = set(S["video_id"]) if len(S) else set()
 
     def subset(r) -> str:
@@ -98,27 +109,51 @@ def rule_labels(meta: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         mats = by_vid.get(r.video_id)
         if not mats:
             return "HN"
-        return "P" if mats & CORE else "P_out"
+        if mats & CORE:
+            return "P"
+        if "unknown" in mats:
+            return "P_unk"          # conservation statement without a material word -> resolved from video
+        return "P_out"
 
     V = meta[["video_id", "filename", "scene", "model", "view", "has_glitches",
               "glitch_category", "severity"]].copy()
-    V["subset_rule"] = [subset(r) for r in meta.itertuples()]
-    V["materials_rule"] = V["video_id"].map(lambda v: "|".join(sorted(by_vid.get(v, []))))
-    V["patterns_rule"] = V["video_id"].map(lambda v: "|".join(sorted(pats.get(v, []))))
-    return S, V
+    V[f"subset_{suffix}"] = [subset(r) for r in meta.itertuples()]
+    V[f"materials_{suffix}"] = V["video_id"].map(lambda v: "|".join(sorted(by_vid.get(v, []))))
+    V[f"patterns_{suffix}"] = V["video_id"].map(lambda v: "|".join(sorted(pats.get(v, []))))
+    return V
+
 
 
 def apply_review(V: pd.DataFrame, review: pd.DataFrame | None) -> pd.DataFrame:
     """Human-reviewed final labels override rule labels.
 
-    `review` needs columns video_id and final_subset (P/HN/CN/U/P_out); other columns ignored.
+    `review` needs columns video_id and final_subset (P/P_unk/HN/CN/U/P_out); other columns ignored.
     """
     V = V.copy()
-    V["subset"] = V["subset_rule"]
-    V["label_source"] = "rule"
+    src = "llm" if "subset_llm" in V else "rule"
+    V["subset"] = V[f"subset_{src}"]
+    V["label_source"] = src
     if review is not None and len(review):
         m = review.dropna(subset=["final_subset"]).set_index("video_id")["final_subset"]
         hit = V["video_id"].isin(m.index)
         V.loc[hit, "subset"] = V.loc[hit, "video_id"].map(m)
         V.loc[hit, "label_source"] = "human"
+    return V
+
+
+def reassign_p_unknown(V: pd.DataFrame, video_materials: dict) -> pd.DataFrame:
+    """P-미상 -> P or P-밖 from the materials seen in the video (caption lexicon + CLIP on tracked objects),
+    never from detector outputs (no circularity, plan §3). video_materials: video_id -> set of materials of
+    audited objects. In-scope material present and no out-of-scope-only evidence -> P; only out-of-scope
+    materials -> P_out; nothing usable -> stays P_unk (excluded, reported)."""
+    V = V.copy()
+    out_scope = {"plume", "granular", "viscoelastic", "thin_film"}
+    for i, r in V[V["subset"] == "P_unk"].iterrows():
+        mats = set(video_materials.get(r["video_id"], set())) - {"unknown"}
+        if mats & CORE:
+            V.at[i, "subset"] = "P"
+            V.at[i, "label_source"] = "video_material"
+        elif mats and mats <= (out_scope | {"deformable"}):
+            V.at[i, "subset"] = "P_out"
+            V.at[i, "label_source"] = "video_material"
     return V

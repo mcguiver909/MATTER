@@ -13,4 +13,7 @@ Check each licence before redistributing anything derived from them.
 | CLIP ViT-B/32 | `openai/clip-vit-base-patch32` | MIT | frozen material fallback / text features |
 | VideoMAE-B | `MCG-NJU/videomae-base` | CC BY-NC 4.0 | starting point M0, fine-tuned (non-commercial only) |
 | PVBench | commit 2fe76a9 | MIT; the repository also carries a patent notice — read it before reuse | logic of the R-pvb baseline (R09, R21) re-implemented in `matter/engine/rules.py` |
+| Qwen3-8B | `Qwen/Qwen3-8B` | Apache-2.0 | label extraction from expert explanations (scripts/02b) |
+| spaCy en_core_web_sm | explosion/spacy-models | MIT | optional caption noun chunks |
+| SheetJS (xlsx 0.18.5) | inlined in tools/review_viewer.html | Apache-2.0 | reading / writing review sheets in the browser |
 | Physion-Eval | PhysionLabs | dataset terms | evaluation data; not redistributed |

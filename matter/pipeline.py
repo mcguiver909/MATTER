@@ -1,10 +1,17 @@
 """One video -> material-aware object series (perception + measurement), saved per video.
 
-Stage A (GPU): SAM 3.1 tracks for caption prompts (+ hand / stream / tool prompts), MoGe-3 point maps
-               at 4 fps, RAFT flow between sampled frames.
-Stage B (CPU): existence transitions (persistent / transient), rigid a³ with background scale fix,
-               liquid h/H, interaction relations, confidences -> list[ObjSeries] + quality stats.
-Raw perception outputs are kept small (bit-packed downsampled masks, sparse 3D samples).
+Stage A (GPU, `perceive`)
+  SAM 3.1 tracks for caption prompts (+ hand / stream / tool prompts), best-visible start frame, optional
+  0.5 s re-detection; Hungarian ID linking with IoU + constant-velocity position + DINOv2 appearance;
+  CLIP material for caption nouns outside the lexicon; crop re-segmentation over every vanish / appear
+  confirmation window; MoGe-3 point maps at 4 fps plus native fps within ±1 s of fast-change candidates;
+  RAFT flow between consecutive measured frames.
+Stage B (CPU, `measure`)
+  existence transitions (persistent / transient, occlusion, leaving the frame, occlusion release),
+  counts N_k(t) with U^N, rigid a³ with background scale fix (U^Q = 0 when registration fails), container
+  liquid h/H (stream removed, column median, tilt and inserted-object checks), surface liquid 3D area,
+  interaction relations (evidence only), unknown contexts -> list[ObjSeries] + quality stats.
+Geometry is handled on a half-resolution grid (point maps and flow share it).
 """
 from __future__ import annotations
 import pickle
@@ -13,17 +20,19 @@ from pathlib import Path
 import numpy as np
 
 from .video import read_frames
-from .perception.prompts import build_prompts, STREAM_PROMPT, CONTAINERS, TAPS
+from .perception.prompts import build_prompts, STREAM_PROMPT, CONTAINERS, TAPS, NOUN2MAT
 from .perception.sam3_tracker import to_tracks
-from .measure.existence import detect_transitions, occlusion_flags
+from .perception.linking import link_tracks, endpoint_crops
+from .measure.existence import detect_transitions, occlusion_flags, present_runs
 from .measure.rigid import rigid_quantity
-from .measure.liquid import fill_level, container_geometry
+from .measure.liquid import fill_level
 from .measure.interaction import detect_pour, detect_wipe, detect_cut
 from .engine.series import ObjSeries, Disc, Rel
 
 FOODS = {"apple", "orange", "lemon", "potato", "onion", "egg", "tomato", "carrot", "banana", "broccoli",
          "garlic", "bread", "meat", "cheese", "noodles", "lettuce"}
 TOOL_PROMPTS = {"hand", "sponge", "cloth", "rag", "towel", "knife", "faucet", STREAM_PROMPT}
+GEO_SCALE = 0.5
 
 
 class Models:
@@ -31,64 +40,164 @@ class Models:
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self._sam = self._moge = self._raft = None
+        self._m = {}
+
+    def _get(self, key, factory):
+        if key not in self._m:
+            self._m[key] = factory()
+        return self._m[key]
 
     @property
     def sam(self):
-        if self._sam is None:
-            from .perception.sam3_tracker import Sam3Tracker
-            self._sam = Sam3Tracker(self.cfg)
-        return self._sam
+        from .perception.sam3_tracker import Sam3Tracker
+        return self._get("sam", lambda: Sam3Tracker(self.cfg))
 
     @property
     def moge(self):
-        if self._moge is None:
-            from .perception.geometry import MoGe3
-            self._moge = MoGe3(self.cfg)
-        return self._moge
+        from .perception.geometry import MoGe3
+        return self._get("moge", lambda: MoGe3(self.cfg))
 
     @property
     def raft(self):
-        if self._raft is None:
-            from .perception.flow import RAFT
-            self._raft = RAFT(self.cfg)
-        return self._raft
+        from .perception.flow import RAFT
+        return self._get("raft", lambda: RAFT(self.cfg))
+
+    @property
+    def dino(self):
+        from .perception.reid import DinoEmbedder
+        return self._get("dino", lambda: DinoEmbedder(self.cfg))
+
+    @property
+    def clip(self):
+        from .perception.reid import ClipMaterial
+        return self._get("clip", lambda: ClipMaterial(self.cfg))
+
+
+def _resize(m, shape, nearest=True):
+    import cv2
+    return cv2.resize(m.astype(np.uint8 if m.dtype == bool else m.dtype), (shape[1], shape[0]),
+                      interpolation=cv2.INTER_NEAREST if nearest else cv2.INTER_AREA)
 
 
 # ------------------------------------------------------------------ stage A
+def _candidate_frames(tracks, T, fps, win_s):
+    """Fast-change candidates from 2D signals (area jumps, track ends / starts) -> native frames ±win_s."""
+    cand = set()
+    w = int(round(win_s * fps))
+    half = max(int(round(0.5 * fps)), 1)
+    for tr in tracks:
+        a = tr["area"]
+        for s, e in present_runs(a > 0):
+            if s > 0:
+                cand.add(s)
+            if e < T:
+                cand.add(e - 1)
+        for t in range(half, T):
+            if a[t] > 0 and a[t - half] > 0 and abs(a[t] - a[t - half]) / max(a[t - half], 1e-6) > 0.25:
+                cand.add(t)
+    out = set()
+    for c in cand:
+        out.update(range(max(0, c - w), min(T, c + w + 1)))
+    return out
+
+
 def perceive(row, models: Models, cfg) -> dict:
+    C = cfg["perception"]
     t0 = time.time()
+    frames, times_all, fps, idx_all = read_frames(row["video_path"])            # native frames (RGB)
+    T = len(frames)
     prompts = build_prompts(row["caption"])
     all_prompts = prompts["objects"] + [p for p in prompts["extra"] if p not in prompts["objects"]]
-    sam = models.sam.track(row["video_path"], all_prompts, downsample=4)
+    sam = models.sam.track(row["video_path"], all_prompts, T, fps, downsample=4)
     t_sam = time.time() - t0
-    frames, times, fps, idx = read_frames(row["video_path"], fps=cfg["perception"]["moge"]["fps"])
+
+    # ID linking (DINOv2 appearance at track endpoints)
     t1 = time.time()
-    geo = [models.moge.infer(f) for f in frames]
-    t_moge = time.time() - t1
+    raw = to_tracks(sam, T, C["sam3"]["min_area_frac"])
+    crops, keys = endpoint_crops(frames, raw, 4)
+    emb = dict(zip(keys, models.dino.embed(crops))) if crops else {}
+    tracks = link_tracks(raw, fps, emb, max_gap_s=cfg["measure"]["persistent_check_s"])
+    n_switch = max(0, len(raw) - len(tracks))
+
+    # CLIP material for nouns outside the lexicon (best-visible crop of the largest track)
+    for name, mat in list(prompts["material"].items()):
+        if mat != "unknown":
+            continue
+        cand = [tr for tr in tracks if tr["prompt"] == name]
+        if not cand:
+            continue
+        tr = max(cand, key=lambda x: x["area"].sum())
+        t = int(np.argmax(tr["area"] * np.nan_to_num(tr["c_trk"])))
+        x, y, w, h = tr["box"][t]
+        H, W = frames.shape[1:3]
+        crop = frames[t, int(y * H):int((y + h) * H) + 1, int(x * W):int((x + w) * W) + 1]
+        if crop.size:
+            prompts["material"][name] = models.clip.classify(crop)
+    t_link = time.time() - t1
+
+    # crop re-segmentation over vanish / appear confirmation windows (c_meas of existence events)
     t2 = time.time()
-    flows = [models.raft.flow(frames[i], frames[i + 1]) for i in range(len(frames) - 1)]
-    t_raft = time.time() - t2
-    n_native = int(round(times[-1] * fps)) + 1 if len(times) else 0
-    return dict(prompts=prompts, sam=sam, times=times, frame_idx=idx, fps=fps, n_native=n_native,
-                points=[g["points"].astype(np.float16) for g in geo], valid=[g.get("mask", np.ones(g["points"].shape[:2], bool)) for g in geo],
-                flows=[f.astype(np.float16) for f in flows], frame_shape=frames.shape[1:3],
-                timing=dict(sam=t_sam, moge=t_moge, raft=t_raft, total=time.time() - t0))
+    M = cfg["measure"]
+    win = int(round(M["persistent_check_s"] * fps))
+    recheck = {}
+    budget = int(C["sam3"].get("max_rechecks", 24))
+    for tr in tracks:
+        if tr["prompt"] in TOOL_PROMPTS or budget <= 0:
+            continue
+        runs = present_runs(tr["area"] > 0)
+        for k, (s, e) in enumerate(runs):
+            nxt = runs[k + 1][0] if k + 1 < len(runs) else None
+            if e < T and budget > 0:
+                hi = nxt if (nxt is not None and nxt - e < win) else min(T, e + win)
+                recheck[(tr["obj_id"], "vanish", e)] = models.sam.recheck(frames, tr["prompt"], tr["box"][e - 1], e, hi)
+                budget -= 1
+            if s > 0 and budget > 0:
+                prev_end = runs[k - 1][1] if k > 0 else None
+                lo = max(0, s - win) if prev_end is None else max(prev_end, s - win)
+                recheck[(tr["obj_id"], "appear", s)] = models.sam.recheck(frames, tr["prompt"], tr["box"][s], lo, s)
+                budget -= 1
+    t_re = time.time() - t2
+
+    # geometry: MoGe-3 at 4 fps + native fps within ±dense_window_s of fast-change candidates
+    t3 = time.time()
+    base = np.unique(np.round(np.arange(0, T / fps, 1.0 / C["moge"]["fps"]) * fps).astype(int))
+    base = base[base < T]
+    dense = _candidate_frames([t for t in tracks if t["prompt"] not in TOOL_PROMPTS], T, fps, C["moge"]["dense_window_s"])
+    cap = int(C["moge"].get("max_dense_frames", 120))
+    dense = sorted(dense - set(base.tolist()))[:cap]
+    S_idx = np.array(sorted(set(base.tolist()) | set(dense)))
+    gshape = (int(frames.shape[1] * GEO_SCALE), int(frames.shape[2] * GEO_SCALE))
+    points, valid = [], []
+    for t in S_idx:
+        g = models.moge.infer(frames[t])
+        points.append(_resize(g["points"].astype(np.float32), gshape, nearest=False).astype(np.float16))
+        valid.append(_resize(g.get("mask", np.ones(g["points"].shape[:2], bool)).astype(bool), gshape).astype(bool))
+    t_moge = time.time() - t3
+    t4 = time.time()
+    flows = [_resize(models.raft.flow(frames[S_idx[i]], frames[S_idx[i + 1]]).astype(np.float32), gshape,
+                     nearest=False).astype(np.float16) for i in range(len(S_idx) - 1)]
+    # flow vectors are in RAFT-grid pixels; rescale to the geometry grid
+    fscale = GEO_SCALE / C["raft"]["scale"]
+    flows = [(f.astype(np.float32) * fscale).astype(np.float16) for f in flows]
+    t_raft = time.time() - t4
+    for tr in tracks:                          # masks are kept at 1/4 resolution
+        tr["masks"] = {int(t): m for t, m in tr["masks"].items()}
+    return dict(prompts=prompts, tracks=tracks, n_raw_tracks=len(raw), id_switches=n_switch, recheck=recheck,
+                score_source=sam.get("_meta", {}).get("score_source"), start_frames={k: v.get("start_frame", 0)
+                for k, v in sam.items() if not k.startswith("_")},
+                times=S_idx / fps, frame_idx=S_idx, dense_idx=np.array(dense, int), fps=fps, n_native=T,
+                points=points, valid=valid, flows=flows, frame_shape=frames.shape[1:3], geo_shape=gshape,
+                timing=dict(sam=t_sam, link=t_link, recheck=t_re, moge=t_moge, raft=t_raft, total=time.time() - t0))
 
 
 # ------------------------------------------------------------------ stage B helpers
-def _resize_mask(m, shape):
-    import cv2
-    return cv2.resize(m.astype(np.uint8), (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
-
-
-def _propagate(yx, flows_from, scale, shape):
-    """Move pixel coordinates through a chain of flows (flow computed at `scale` of the frame)."""
+def _propagate(yx, flows_from, shape):
+    """Move geometry-grid pixel coordinates through a chain of flows on the same grid."""
     pts = yx.astype(float)
     for f in flows_from:
-        fy = np.clip((pts[:, 0] * scale).astype(int), 0, f.shape[0] - 1)
-        fx = np.clip((pts[:, 1] * scale).astype(int), 0, f.shape[1] - 1)
-        d = f[fy, fx].astype(float) / scale
+        fy = np.clip(pts[:, 0].astype(int), 0, f.shape[0] - 1)
+        fx = np.clip(pts[:, 1].astype(int), 0, f.shape[1] - 1)
+        d = f[fy, fx].astype(float)
         pts[:, 1] += d[:, 0]
         pts[:, 0] += d[:, 1]
     pts[:, 0] = np.clip(pts[:, 0], 0, shape[0] - 1)
@@ -96,86 +205,129 @@ def _propagate(yx, flows_from, scale, shape):
     return pts.astype(int)
 
 
+def surface_area_3d(points: np.ndarray, mask: np.ndarray) -> float:
+    """3D area of a mask from a point map: sum of |∂P/∂x × ∂P/∂y| over the mask pixels."""
+    P = points.astype(np.float32)
+    dx = np.zeros_like(P)
+    dy = np.zeros_like(P)
+    dx[:, :-1] = P[:, 1:] - P[:, :-1]
+    dy[:-1] = P[1:] - P[:-1]
+    a = np.linalg.norm(np.cross(dx, dy), axis=-1)
+    a[~np.isfinite(a)] = 0
+    return float(a[mask].sum())
+
+
+def _overlap(ma: dict, mb: dict) -> int:
+    return int(sum((ma[t] & mb[t]).sum() for t in ma if t in mb and ma[t].shape == mb[t].shape))
+
+
+def _legacy_tracks(P, cfg):
+    tracks = to_tracks(P["sam"], P["n_native"], cfg["perception"]["sam3"]["min_area_frac"])
+    return link_tracks(tracks, P["fps"], None, max_gap_s=cfg["measure"]["persistent_check_s"])
+
+
 def measure(row, P: dict, cfg) -> dict:
     """Stage B: build ObjSeries for audited objects."""
-    M, I = cfg["measure"], cfg["interaction"]
+    M = cfg["measure"]
     rng = np.random.default_rng(M["seed"])
     fps, T = P["fps"], P["n_native"]
-    tracks = to_tracks(P["sam"], T, cfg["perception"]["sam3"]["min_area_frac"])
+    tracks = P["tracks"] if "tracks" in P else _legacy_tracks(P, cfg)
     prompts = P["prompts"]
-    shape = tuple(P["frame_shape"])
-    S_idx = P["frame_idx"]                          # native indices of sampled frames
-    ts = P["times"]
-    scale = cfg["perception"]["raft"]["scale"]
+    G = tuple(P.get("geo_shape") or P["points"][0].shape[:2])
+    S_idx = np.asarray(P["frame_idx"])
+    ts = np.asarray(P["times"], float)
+    recheck = P.get("recheck", {})
+    use_cam = M.get("camera_correction", True)
 
     audited = [k for k, tr in enumerate(tracks) if tr["prompt"] not in TOOL_PROMPTS]
-    by_prompt = {}
+    by_prompt: dict = {}
     for k, tr in enumerate(tracks):
         by_prompt.setdefault(tr["prompt"], []).append(k)
+    material = {k: prompts["material"].get(tracks[k]["prompt"], NOUN2MAT.get(tracks[k]["prompt"], "unknown"))
+                for k in range(len(tracks))}
 
     def mask_at(k, t_native):
         m = tracks[k]["masks"].get(int(t_native))
-        return None if m is None else _resize_mask(m, shape)
+        return None if m is None else _resize(m, G).astype(bool)
 
-    # union of all object masks per sampled frame (for background sampling)
     union = []
     for t in S_idx:
-        u = np.zeros(shape, bool)
+        u = np.zeros(G, bool)
         for k in range(len(tracks)):
             m = mask_at(k, t)
             if m is not None:
                 u |= m
         union.append(u)
 
-    # ---------------- background registration per sampled frame (shared by all rigid objects)
-    bg_ok = np.zeros(len(S_idx), bool)
     bg_ref = None
     if len(S_idx):
-        free = ~union[0] & P["valid"][0]
-        ys, xs = np.nonzero(free)
+        ys, xs = np.nonzero(~union[0] & P["valid"][0])
         if len(ys) >= 50:
-            k = rng.choice(len(ys), size=min(400, len(ys)), replace=False)
-            bg_ref = np.stack([ys[k], xs[k]], 1)
+            kk = rng.choice(len(ys), size=min(400, len(ys)), replace=False)
+            bg_ref = np.stack([ys[kk], xs[kk]], 1)
+    bg_ok = np.zeros(len(S_idx), bool)
+    rigid_diag = []
 
     # ---------------- per-object series
-    objs, stats_track, unknown_cnt, present_cnt, flicker = [], [], 0, 0, 0
-    occl_ratio = []
+    objs, track_ok, occl_ratio, flicker = [], [], [], 0
+    present_cnt = unknown_cnt = 0
+    obj_of = {}
+    occ_by = {}
     for k in audited:
         tr = tracks[k]
-        mat = prompts["material"].get(tr["prompt"], "unknown")
+        mat = material[k]
         present_native = tr["area"] > 0
         others = [tracks[j]["masks"] for j in range(len(tracks)) if j != k]
         occ = occlusion_flags(tr["masks"], others, T)
+        occ_by[k] = occ
         occl_ratio.append(float(occ[~present_native].mean()) if (~present_native).any() else 0.0)
-        # re-segmentation evidence: same-prompt detections (other ids) overlapping the last location
+        # occlusion release: the first mask of a run overlapped another object's mask just before
+        revealed = np.zeros(T, bool)
+        for s, _ in present_runs(present_native):
+            if s == 0:
+                continue
+            m0 = tr["masks"].get(s)
+            for om in others:
+                for tt in range(max(0, s - 3), s):
+                    m = om.get(tt)
+                    if m is not None and m0 is not None and m.shape == m0.shape and (m & m0).sum() > 0.3 * max(m0.sum(), 1):
+                        revealed[s] = True
+        # re-segmentation evidence: crop re-check scores (stage A) or same-name masks at the last location
         reseg = np.zeros(T, np.float32)
-        last_box = None
-        for t in range(T):
-            if present_native[t]:
-                last_box = tr["box"][t]
-                continue
-            if last_box is None:
-                continue
-            for j in by_prompt.get(tr["prompt"], []):
-                if j == k or tracks[j]["area"][t] <= 0:
+        for (oid, kind, t), sc in recheck.items():
+            if oid == tr["obj_id"]:
+                lo, hi = (t, min(T, t + int(M["persistent_check_s"] * fps))) if kind == "vanish" else \
+                    (max(0, t - int(M["persistent_check_s"] * fps)), t)
+                reseg[lo:hi] = np.maximum(reseg[lo:hi], sc)
+        if not recheck:
+            last_box = None
+            for t in range(T):
+                if present_native[t]:
+                    last_box = tr["box"][t]
                     continue
-                b = tracks[j]["box"][t]
-                ix = max(0, min(last_box[0] + last_box[2], b[0] + b[2]) - max(last_box[0], b[0]))
-                iy = max(0, min(last_box[1] + last_box[3], b[1] + b[3]) - max(last_box[1], b[1]))
-                if ix * iy > 0.3 * last_box[2] * last_box[3]:
-                    reseg[t] = max(reseg[t], np.nan_to_num(tracks[j]["prob"][t]))
+                if last_box is None:
+                    continue
+                for j in by_prompt.get(tr["prompt"], []):
+                    if j == k or tracks[j]["area"][t] <= 0:
+                        continue
+                    b = tracks[j]["box"][t]
+                    ix = max(0, min(last_box[0] + last_box[2], b[0] + b[2]) - max(last_box[0], b[0]))
+                    iy = max(0, min(last_box[1] + last_box[3], b[1] + b[3]) - max(last_box[1], b[1]))
+                    if ix * iy > 0.3 * last_box[2] * last_box[3]:
+                        reseg[t] = max(reseg[t], np.nan_to_num(tracks[j]["c_trk"][t]))
         trans = detect_transitions(present_native, fps, tr["box"], occ, reseg, M["edge_frac"],
-                                   M["persistent_check_s"], M["min_gap_frames"])
-        runs = np.diff(np.concatenate([[0], present_native.astype(int), [0]]))
-        flicker += int(max(0, (runs == 1).sum() - 1 - sum(1 for d in trans if d.kind == "appear")))
-        disc = [Disc(d.kind, d.t_index / fps, (d.gap_end if d.gap_end else d.t_index) / fps + (0 if d.transient else M["persistent_check_s"]),
+                                   M["persistent_check_s"], M["min_gap_frames"], revealed=revealed)
+        runs = present_runs(present_native)
+        flicker += sum(1 for k2 in range(1, len(runs)) if runs[k2][0] - runs[k2 - 1][1] < M["min_gap_frames"])
+        disc = [Disc(d.kind, d.t_index / fps,
+                     (d.gap_end / fps) if d.transient and d.gap_end else d.t_index / fps + M["persistent_check_s"],
                      d.verified, d.transient, d.c_meas) for d in trans]
 
-        # samples at measurement rate
-        area = np.array([tr["area"][t] if t < T else 0.0 for t in S_idx], np.float32)
+        area = np.array([tr["area"][t] for t in S_idx], np.float32)
         present = area > 0
-        c_trk = np.array([np.nan_to_num(tr["prob"][t]) if t < T else 0.0 for t in S_idx], np.float32)
+        c_trk = np.array([np.nan_to_num(tr["c_trk"][t]) for t in S_idx], np.float32)
         q = np.full(len(S_idx), np.nan, np.float32)
+        q_nocam = np.full(len(S_idx), np.nan, np.float32)
         c_meas = np.zeros(len(S_idx), np.float32)
         series_mat = mat
 
@@ -186,79 +338,267 @@ def measure(row, P: dict, cfg) -> dict:
                 ys, xs = np.nonzero(m0 & P["valid"][first])
                 if len(ys) >= 20:
                     kk = rng.choice(len(ys), size=min(200, len(ys)), replace=False)
-                    obj_ref_px = np.stack([ys[kk], xs[kk]], 1)
-                    bg0 = _propagate(bg_ref, P["flows"][:first], scale, shape)
+                    obj_px = np.stack([ys[kk], xs[kk]], 1)
+                    bg0 = _propagate(bg_ref, P["flows"][:first], G)
                     pts0 = P["points"][first].astype(float)
-                    ref_bg3, ref_ob3 = pts0[bg0[:, 0], bg0[:, 1]], pts0[obj_ref_px[:, 0], obj_ref_px[:, 1]]
+                    ref_bg3, ref_ob3 = pts0[bg0[:, 0], bg0[:, 1]], pts0[obj_px[:, 0], obj_px[:, 1]]
                     for i in range(first, len(S_idx)):
                         if not present[i]:
                             continue
-                        bgi = _propagate(bg0, P["flows"][first:i], scale, shape)
-                        obi = _propagate(obj_ref_px, P["flows"][first:i], scale, shape)
+                        bgi = _propagate(bg0, P["flows"][first:i], G)
+                        obi = _propagate(obj_px, P["flows"][first:i], G)
                         mi = mask_at(k, S_idx[i])
                         keep_o = mi[obi[:, 0], obi[:, 1]] if mi is not None else np.zeros(len(obi), bool)
                         keep_b = ~union[i][bgi[:, 0], bgi[:, 1]]
                         pts = P["points"][i].astype(float)
-                        res = rigid_quantity(ref_bg3[keep_b], pts[bgi[keep_b, 0], bgi[keep_b, 1]],
-                                             ref_ob3[keep_o], pts[obi[keep_o, 0], obi[keep_o, 1]],
+                        cur_bg = pts[bgi[keep_b, 0], bgi[keep_b, 1]]
+                        cur_ob = pts[obi[keep_o, 0], obi[keep_o, 1]]
+                        # ablation value: same object fit without the background depth-scale correction
+                        nc = rigid_quantity(ref_bg3[keep_b], ref_bg3[keep_b], ref_ob3[keep_o], cur_ob,
+                                            M["ransac_iters"], M["ransac_inlier_px"], rng=rng)
+                        if nc["valid"]:
+                            q_nocam[i] = nc["q"]
+                        if not use_cam:
+                            cur_bg = ref_bg3[keep_b]
+                        res = rigid_quantity(ref_bg3[keep_b], cur_bg, ref_ob3[keep_o], cur_ob,
                                              M["ransac_iters"], M["ransac_inlier_px"], rng=rng)
                         bg_ok[i] |= res["valid"]
                         if res["valid"]:
                             q[i] = res["q"]
                             c_meas[i] = min(res["bg_inlier"], res["obj_inlier"])
+                            rigid_diag.append((1 - res["obj_inlier"], res.get("obj_residual", np.nan)))
         elif mat == "liquid":
-            # find the container: rigid track overlapping the liquid most
-            cont = None
-            best = 0
+            cont, best = None, 0
             for j in range(len(tracks)):
                 if tracks[j]["prompt"] not in CONTAINERS:
                     continue
-                ov = sum((tr["masks"][t] & tracks[j]["masks"][t]).sum() for t in tr["masks"] if t in tracks[j]["masks"]
-                         and tr["masks"][t].shape == tracks[j]["masks"][t].shape)
+                ov = _overlap(tr["masks"], tracks[j]["masks"])
                 if ov > best:
                     best, cont = ov, j
             stream_k = by_prompt.get(STREAM_PROMPT, [])
             if cont is None:
-                series_mat = "liquid_surface"
-                q = area.copy()
-                q[~present] = np.nan
-                c_meas = present.astype(np.float32)
+                series_mat = "liquid_surface"            # surface liquid: 3D area from the point map
+                for i, t in enumerate(S_idx):
+                    m = mask_at(k, t)
+                    if m is not None and m.any():
+                        q[i] = surface_area_3d(P["points"][i], m & P["valid"][i])
+                        c_meas[i] = float(P["valid"][i][m].mean())
             else:
+                inserts = [j for j in range(len(tracks)) if j not in (k, cont) and tracks[j]["prompt"] != STREAM_PROMPT
+                           and material.get(j) != "liquid"]
                 for i, t in enumerate(S_idx):
                     cm, lm = mask_at(cont, t), mask_at(k, t)
                     if cm is None:
                         continue
                     sm = None
-                    for s in stream_k:
-                        x = mask_at(s, t)
+                    for s_ in stream_k:
+                        x = mask_at(s_, t)
                         sm = x if sm is None else (sm | x if x is not None else sm)
-                    lv = fill_level(cm, lm if lm is not None else np.zeros(shape, bool), sm, M["tilt_max_deg"])
+                    # excluded-volume check: another object inside the container below the rim -> U^Q = 0
+                    ys_c = np.nonzero(cm.any(1))[0]
+                    inside = np.zeros_like(cm)
+                    if len(ys_c):
+                        inside[ys_c.min() + max(1, (ys_c.max() - ys_c.min()) // 8):] = True
+                    inside &= cm
+                    if any((mask_at(j, t) is not None) and (mask_at(j, t) & inside).sum() > 0.02 * max(inside.sum(), 1)
+                           for j in inserts):
+                        continue
+                    lv = fill_level(cm, lm if lm is not None else np.zeros(G, bool), sm, M["tilt_max_deg"])
                     if lv["valid"]:
                         q[i], c_meas[i] = lv["q"], lv["col_frac"] if lv["reason"] == "ok" else 1.0
         else:
-            c_meas = present.astype(np.float32)   # existence-only materials
+            c_meas = present.astype(np.float32)             # existence-only materials
 
         present_cnt += int(present.sum())
-        unknown_cnt += int((present & ~np.isfinite(q)).sum()) if series_mat in ("rigid", "liquid") else 0
-        stats_track.append(present_native.mean())
-        objs.append(ObjSeries(row["video_id"], tr["prompt"] + f"#{tr['obj_id']}", series_mat, ts.astype(float), q, area,
-                              present, c_trk, c_meas, disc))
+        if series_mat in ("rigid", "liquid"):
+            unknown_cnt += int((present & ~np.isfinite(q)).sum())
+        track_ok.append(float(present_native.mean()))
+        o = ObjSeries(row["video_id"], f"{tr['prompt']}#{tr['obj_id']}", series_mat, ts, q, area, present,
+                      c_trk, c_meas, disc, alt={"nocam": q_nocam} if series_mat == "rigid" else {})
+        objs.append(o)
+        obj_of[k] = o
+
+    # ---------------- counts N_k(t) per name, U^N and count transitions not explained by single tracks
+    count_series = {}
+    for name in {tracks[k]["prompt"] for k in audited}:
+        ks = [k for k in audited if tracks[k]["prompt"] == name]
+        N = np.sum([tracks[k]["area"] > 0 for k in ks], axis=0)
+        UN = ~np.any([occ_by[k] for k in ks], axis=0)
+        count_series[name] = (N, UN)
+        rep = obj_of[ks[0]]
+        single = [d.t for k in ks for d in obj_of[k].disc]
+        for t in range(1, T):
+            if N[t] != N[t - 1] and UN[t] and UN[t - 1]:
+                tt = t / fps
+                if any(abs(tt - s_) <= 2 / fps for s_ in single):
+                    continue                              # already an individual appear / vanish
+                lo, hi = max(0, t - int(0.5 * fps)), min(T, t + int(0.5 * fps))
+                if np.all(N[lo:t] == N[t - 1]) and np.all(N[t:hi] == N[t]):  # stable on both sides
+                    rep.disc.append(Disc("count_up" if N[t] > N[t - 1] else "count_down", tt, hi / fps, True,
+                                         False, float(np.mean(UN[lo:hi]))))
 
     # ---------------- interactions (evidence separate from outcome, plan §4.2)
-    rel_log = interactions(row, tracks, prompts, objs, audited, P, cfg, T, fps, shape)
+    rel_log, cut_ref = interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, count_series)
 
-    stats = dict(track_success=float(np.mean([s > 0.5 for s in stats_track])) if stats_track else 0.0,
-                 occlusion_ratio=float(np.mean(occl_ratio)) if occl_ratio else 0.0,
-                 flicker_segments=float(flicker),
-                 unknown_ratio=float(unknown_cnt / max(present_cnt, 1)),
-                 bg_fail_ratio=float(1 - bg_ok.mean()) if len(bg_ok) else 1.0)
-    H, W = shape
+    H, W = P["frame_shape"]
     boxes = [tracks[k]["box"] for k in audited]
     pvb = dict(boxes_px=[np.c_[b[:, 0] * W, b[:, 1] * H, (b[:, 0] + b[:, 2]) * W, (b[:, 1] + b[:, 3]) * H] for b in boxes],
                areas_px=np.array([tracks[k]["area"] * H * W for k in audited]).reshape(len(audited), T),
-               frame_area=float(H * W))
-    return dict(objs=objs, stats=stats, duration=float(ts[-1]) if len(ts) else 0.0,
-                relations=rel_log, pvb=pvb, timing=P.get("timing", {}))
+               frame_area=float(H * W), id_switches=int(P.get("id_switches", 0)))
+    rd = np.array(rigid_diag) if rigid_diag else np.zeros((0, 2))
+    stats = dict(track_success=float(np.mean([s > 0.5 for s in track_ok])) if track_ok else 0.0,
+                 occlusion_ratio=float(np.mean(occl_ratio)) if occl_ratio else 0.0,
+                 flicker_segments=float(flicker),
+                 unknown_ratio=float(unknown_cnt / max(present_cnt, 1)) if objs else 1.0,
+                 bg_fail_ratio=float(1 - bg_ok.mean()) if len(bg_ok) else 1.0,
+                 rigid_reject_ratio=float(np.nanmean(rd[:, 0])) if len(rd) else np.nan,
+                 rigid_residual=float(np.nanmedian(rd[:, 1])) if len(rd) else np.nan,
+                 id_switches=int(P.get("id_switches", 0)), score_source=P.get("score_source"))
+    return dict(objs=objs, stats=stats, duration=float(T / fps), relations=rel_log, cut_v6_reference=cut_ref,
+                counts={k: (v[0].astype(np.int16), v[1]) for k, v in count_series.items()},
+                pvb=pvb, timing=P.get("timing", {}))
+
+
+# ------------------------------------------------------------------ interactions
+def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, count_series):
+    """Detect pour / wipe / cut on the tracker mask grid, attach role-signed relations to the audited series.
+    Returns (relation log, cut-V6 reference records)."""
+    I = cfg["interaction"]
+    by_prompt: dict = {}
+    for k, tr in enumerate(tracks):
+        by_prompt.setdefault(tr["prompt"], []).append(k)
+    mask_shape = next((m.shape for tr in tracks for m in tr["masks"].values()), None)
+    if mask_shape is None:
+        return [], []
+    diag = float(np.hypot(*mask_shape))
+    G = tuple(P.get("geo_shape") or P["points"][0].shape[:2])
+    fscale = mask_shape[0] / G[0]                              # flow (geometry grid) -> mask grid
+    S_idx = np.asarray(P["frame_idx"])
+    flows = {int(S_idx[i]): (f.astype(np.float32)) for i, f in enumerate(P.get("flows", []))}
+    import cv2
+    depth = {int(S_idx[i]): cv2.resize(p[..., 2].astype(np.float32), (mask_shape[1], mask_shape[0]),
+                                        interpolation=cv2.INTER_NEAREST) for i, p in enumerate(P.get("points", []))}
+    log, cut_ref = [], []
+    containers = {k: tracks[k]["masks"] for k, tr in enumerate(tracks) if tr["prompt"] in CONTAINERS}
+    taps = {k: tracks[k]["masks"] for k, tr in enumerate(tracks) if tr["prompt"] in TAPS}
+    stream_ids = by_prompt.get(STREAM_PROMPT, [])
+    stream, sprob = None, None
+    if stream_ids:
+        stream, sprob = {}, np.full(T, np.nan)
+        for s in stream_ids:
+            for t, m in tracks[s]["masks"].items():
+                stream[t] = m if t not in stream else (stream[t] | m)
+            sprob = np.fmax(sprob, tracks[s]["c_trk"][:T])
+    liquids = [k for k in audited if obj_of[k].material.startswith("liquid")]
+    holder = {}
+    for k in liquids:
+        ov = {c: _overlap(tracks[k]["masks"], m) for c, m in containers.items()}
+        if ov and max(ov.values()) > 0:
+            holder[k] = max(ov, key=ov.get)
+
+    # pour
+    if containers and (stream is not None or flows):
+        rels = detect_pour(stream, containers, T, fps, taps=taps, stream_prob=sprob,
+                           flows=flows if stream is None else None, flow_scale=fscale, tilt_min=I["tilt_min_deg"],
+                           min_s=I["pour_min_stream_s"], gap_s=I["gap_s"], flow_only_c=I["flow_only_c"])
+        for r in rels:
+            src_liq = [k for k, c in holder.items() if r.src is not None and c == r.src]
+            dst_liq = [k for k, c in holder.items() if c == r.dst]
+            src_ok = any(np.isfinite(obj_of[k].q[(obj_of[k].t >= r.t_s) & (obj_of[k].t <= r.t_e)]).mean() > 0.5
+                         for k in src_liq) if src_liq else False
+            log.append(dict(kind="pour", src=None if r.src is None else tracks[r.src]["prompt"],
+                            dst=tracks[r.dst]["prompt"], t_s=r.t_s, t_e=r.t_e, c=r.c, evidence=r.evidence,
+                            checkable="source+sink" if src_ok else "sink only"))
+            for k in dst_liq:
+                obj_of[k].rels.append(Rel("pour", +1, r.t_s, r.t_e, r.c))
+            for k in src_liq:
+                obj_of[k].rels.append(Rel("pour", -1, r.t_s, r.t_e, r.c))
+            if r.dst in obj_of:
+                obj_of[r.dst].rels.append(Rel("pour", +1, r.t_s, r.t_e, r.c))
+
+    # wipe: tool on a liquid; c = min(tool mask score, contact-frame fraction); spatial coupling for surface
+    # liquid: the wiped (swept) part gets the relation, the unswept remainder is a separate series without it
+    for tool in ("sponge", "cloth", "rag", "towel", "hand"):
+        for s in by_prompt.get(tool, []):
+            for k in list(liquids):
+                rels = detect_wipe(tracks[s]["masks"], tracks[k]["masks"], T, fps, depth=depth,
+                                   depth_rel=I["wipe_depth_rel"], motion_min=I["tool_motion_min"], diag=diag,
+                                   min_s=I["pour_min_stream_s"], gap_s=I["gap_s"], dst=k)
+                for r in rels:
+                    a, b = int(r.t_s * fps), int(r.t_e * fps)
+                    tool_score = float(np.nanmedian(tracks[s]["c_trk"][a:b])) if b > a else 0.0
+                    c = min(r.c, tool_score)
+                    o = obj_of[k]
+                    log.append(dict(kind="wipe", src=tool, dst=tracks[k]["prompt"], t_s=r.t_s, t_e=r.t_e, c=c))
+                    if o.material == "liquid_surface":
+                        swept = None
+                        for t in range(a, min(b + 1, T)):
+                            m = tracks[s]["masks"].get(t)
+                            if m is not None:
+                                swept = m.copy() if swept is None else (swept | m)
+                        if swept is not None:
+                            rest = _split_surface(o, tracks[k], swept, P, fps)
+                            if rest is not None:
+                                objs.append(rest)
+                    o.rels.append(Rel("wipe", -1, r.t_s, r.t_e, c))
+
+    # cut: knife through a rigid / deformable object; c = min(knife mask score, passing-frame fraction)
+    for s in by_prompt.get("knife", []):
+        for k in audited:
+            if obj_of[k].material not in ("rigid", "deformable") or tracks[k]["prompt"] == "knife":
+                continue
+            rels = detect_cut(tracks[s]["masks"], tracks[k]["masks"], T, fps, flows=flows, flow_scale=fscale,
+                              min_s=I["cut_min_s"], gap_s=I["gap_s"], dst=k)
+            for r in rels:
+                a, b = int(r.t_s * fps), int(r.t_e * fps)
+                c = min(r.c, float(np.nanmedian(tracks[s]["c_trk"][a:b])) if b > a else 0.0)
+                obj_of[k].rels.append(Rel("cut", 0, r.t_s, r.t_e, c))
+                for d in obj_of[k].disc:                 # count increase during a cut is explained
+                    if d.kind in ("count_up", "appear") and r.t_s - 0.25 <= d.t <= r.t_e + 1.0:
+                        d.explained = True
+                log.append(dict(kind="cut", src="knife", dst=tracks[k]["prompt"], t_s=r.t_s, t_e=r.t_e, c=c))
+                # reference analysis only (plan §4.3): cut but the piece count did not increase
+                N, UN = count_series.get(tracks[k]["prompt"], (None, None))
+                if N is not None:
+                    pre = N[max(0, a - int(fps)):max(a, 1)]
+                    post = N[min(T - 1, b):min(T, b + int(fps))]
+                    if len(pre) and len(post) and UN[a:min(T, b + int(fps))].all():
+                        cut_ref.append(dict(obj=tracks[k]["prompt"], t_s=r.t_s, t_e=r.t_e, c=c,
+                                            n_before=int(np.median(pre)), n_after=int(np.median(post)),
+                                            mismatch=bool(np.median(post) <= np.median(pre))))
+
+    # contexts outside pour / wipe / cut make the involved objects Unknown (plan §4.2)
+    cap = (row.get("caption") if hasattr(row, "get") else row["caption"]) or ""
+    cap = cap.lower()
+    span = (0.0, T / fps)
+    for k in audited:
+        o, name = obj_of[k], tracks[k]["prompt"]
+        if any(w in cap for w in ("melt", "dissolv", "boil", "heat", "thaw", "freez")) and \
+                (o.material.startswith("liquid") or name in ("ice cube", "ice")):
+            o.unknown_context.append(span)
+        if any(w in cap for w in ("eat", "bite", "chew", "drink", "sip")) and (name in FOODS or o.material.startswith("liquid")):
+            o.unknown_context.append(span)
+        if any(w in cap for w in ("mix", "stir", "whisk", "blend")) and o.material.startswith("liquid"):
+            o.unknown_context.append(span)
+    return log, cut_ref
+
+
+def _split_surface(o: ObjSeries, tr: dict, swept_mask: np.ndarray, P: dict, fps: float):
+    """Surface liquid outside the wiped region as its own series (no wipe relation applies to it)."""
+    G = tuple(P.get("geo_shape") or P["points"][0].shape[:2])
+    S_idx = np.asarray(P["frame_idx"])
+    sw = _resize(swept_mask, G).astype(bool)
+    q = np.full(len(S_idx), np.nan, np.float32)
+    for i, t in enumerate(S_idx):
+        m = tr["masks"].get(int(t))
+        if m is None:
+            continue
+        mm = _resize(m, G).astype(bool) & ~sw & P["valid"][i]
+        q[i] = surface_area_3d(P["points"][i], mm)
+    if not np.isfinite(q).any():
+        return None
+    return ObjSeries(o.video_id, o.obj + "@unswept", "liquid_surface", o.t, q, o.area, o.present, o.c_trk,
+                     o.c_meas, [], [], list(o.unknown_context))
 
 
 def save(out: dict, path: Path):
@@ -270,102 +610,3 @@ def save(out: dict, path: Path):
 def load(path: Path) -> dict:
     with open(path, "rb") as f:
         return pickle.load(f)
-
-
-# ------------------------------------------------------------------ interactions
-def _overlap(ma: dict, mb: dict) -> int:
-    return int(sum((ma[t] & mb[t]).sum() for t in ma if t in mb and ma[t].shape == mb[t].shape))
-
-
-def interactions(row, tracks, prompts, objs, audited, P, cfg, T, fps, shape) -> list[dict]:
-    """Detect pour / wipe / cut relations on the tracker's mask grid and attach them, with role signs,
-    to the audited object series. Returns a log of all relations (for diagnostics and pilot cards)."""
-    I = cfg["interaction"]
-    by_prompt: dict = {}
-    for k, tr in enumerate(tracks):
-        by_prompt.setdefault(tr["prompt"], []).append(k)
-    mask_shape = next((m.shape for tr in tracks for m in tr["masks"].values()), None)
-    if mask_shape is None:
-        return []
-    diag = float(np.hypot(*mask_shape))
-    ratio = mask_shape[0] / shape[0]                         # mask grid / full frame
-    fscale = cfg["perception"]["raft"]["scale"] / ratio       # flow grid / mask grid
-    S_idx = P["frame_idx"]
-    flows = {int(S_idx[i]): f.astype(np.float32) for i, f in enumerate(P.get("flows", []))}
-    import cv2
-    depth = {int(S_idx[i]): cv2.resize(p[..., 2].astype(np.float32), (mask_shape[1], mask_shape[0]),
-                                        interpolation=cv2.INTER_NEAREST) for i, p in enumerate(P.get("points", []))}
-
-    containers = {k: tracks[k]["masks"] for k, tr in enumerate(tracks) if tr["prompt"] in CONTAINERS}
-    taps = {k: tracks[k]["masks"] for k, tr in enumerate(tracks) if tr["prompt"] in TAPS}
-    stream_ids = by_prompt.get(STREAM_PROMPT, [])
-    stream, sprob = None, None
-    if stream_ids:
-        stream = {}
-        sprob = np.full(T, np.nan)
-        for s in stream_ids:
-            for t, m in tracks[s]["masks"].items():
-                stream[t] = m if t not in stream else (stream[t] | m)
-            sprob = np.fmax(sprob, tracks[s]["prob"][:T])
-    log = []
-    obj_of = {k: objs[i] for i, k in enumerate(audited)}
-
-    # liquid track -> its container (largest mask overlap over the video)
-    liquids = [k for k in audited if obj_of[k].material.startswith("liquid")]
-    holder = {}
-    for k in liquids:
-        ov = {c: _overlap(tracks[k]["masks"], m) for c, m in containers.items()}
-        if ov and max(ov.values()) > 0:
-            holder[k] = max(ov, key=ov.get)
-
-    # pour
-    if containers and (stream is not None or flows):
-        rels = detect_pour(stream, containers, T, fps, taps=taps, stream_prob=sprob, flows=flows if stream is None else None,
-                           flow_scale=fscale, tilt_min=I["tilt_min_deg"], min_s=I["pour_min_stream_s"],
-                           gap_s=I["gap_s"], flow_only_c=I["flow_only_c"])
-        for r in rels:
-            log.append(dict(kind="pour", src=None if r.src is None else tracks[r.src]["prompt"],
-                            dst=tracks[r.dst]["prompt"], t_s=r.t_s, t_e=r.t_e, c=r.c, evidence=r.evidence))
-            for k, c in holder.items():
-                sign = +1 if c == r.dst else (-1 if r.src is not None and c == r.src else 0)
-                if sign:
-                    obj_of[k].rels.append(Rel("pour", sign, r.t_s, r.t_e, r.c))
-            # a sink container without a tracked liquid gets the relation too (existence / area checks)
-            if r.dst in obj_of:
-                obj_of[r.dst].rels.append(Rel("pour", +1, r.t_s, r.t_e, r.c))
-
-    # wipe: tool on a liquid (surface spill or container liquid)
-    for tool in ("sponge", "cloth", "rag", "towel", "hand"):
-        for s in by_prompt.get(tool, []):
-            for k in liquids:
-                rels = detect_wipe(tracks[s]["masks"], tracks[k]["masks"], T, fps, depth=depth,
-                                   depth_rel=I["wipe_depth_rel"], motion_min=I["tool_motion_min"], diag=diag,
-                                   min_s=I["pour_min_stream_s"], gap_s=I["gap_s"], dst=k)
-                for r in rels:
-                    obj_of[k].rels.append(Rel("wipe", -1, r.t_s, r.t_e, r.c))
-                    log.append(dict(kind="wipe", src=tool, dst=tracks[k]["prompt"], t_s=r.t_s, t_e=r.t_e, c=r.c))
-
-    # cut: knife through a rigid / deformable object
-    for s in by_prompt.get("knife", []):
-        for k in audited:
-            if obj_of[k].material not in ("rigid", "deformable") or tracks[k]["prompt"] == "knife":
-                continue
-            rels = detect_cut(tracks[s]["masks"], tracks[k]["masks"], T, fps, flows=flows, flow_scale=fscale,
-                              min_s=I["cut_min_s"], gap_s=I["gap_s"], dst=k)
-            for r in rels:
-                obj_of[k].rels.append(Rel("cut", 0, r.t_s, r.t_e, r.c))
-                log.append(dict(kind="cut", src="knife", dst=tracks[k]["prompt"], t_s=r.t_s, t_e=r.t_e, c=r.c))
-
-    # contexts outside pour / wipe / cut make the involved objects Unknown (plan §4.2)
-    cap = (row.get("caption") or "").lower()
-    span = (0.0, float(P["times"][-1]) if len(P["times"]) else 0.0)
-    for k in audited:
-        o, name = obj_of[k], tracks[k]["prompt"]
-        if any(w in cap for w in ("melt", "dissolv", "boil", "heat", "thaw", "freez")) and \
-                (o.material.startswith("liquid") or name in ("ice cube", "ice")):
-            o.unknown_context.append(span)
-        if any(w in cap for w in ("eat", "bite", "chew")) and name in FOODS:
-            o.unknown_context.append(span)
-        if any(w in cap for w in ("mix", "stir", "whisk", "blend")) and o.material.startswith("liquid"):
-            o.unknown_context.append(span)
-    return log

@@ -1,6 +1,14 @@
-"""Shared helpers for the numbered pipeline scripts."""
+"""Shared helpers for the numbered pipeline scripts.
+
+Protocols (plan §3, §5.6 step 6): `--set protocol=lomo:<Model>` (leave one generation model out: train/val on
+the other models' train/val scenes, test on the held-out model's test scenes) or `protocol=view:ego2exo` /
+`view:exo2ego`. Calibration, features, training and results of a protocol go to work/protocols/<name>/;
+per-video perception outputs (work/series) are shared.
+"""
 from __future__ import annotations
 import argparse
+import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -8,7 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import pandas as pd  # noqa: E402
+import yaml  # noqa: E402
 from matter.config import load_config, work_dir  # noqa: E402
+
+PROTOCOL_DIRS = {"calib", "results", "features", "videomae", "pilot_cards"}
+EVAL_SUBSETS = ["P", "HN", "CN"]                 # E1–E3 (P_unk is resolved before evaluation, plan §3)
 
 
 def parser(desc: str) -> argparse.ArgumentParser:
@@ -21,28 +33,67 @@ def parser(desc: str) -> argparse.ArgumentParser:
 def setup(p: argparse.ArgumentParser):
     a = p.parse_args()
     cfg = load_config(a.config, a.set)
+    cfg.setdefault("protocol", None)
     return a, cfg
 
 
+def wd(cfg, *parts) -> Path:
+    """work dir; protocol-specific for calibration / features / results."""
+    proto = cfg.get("protocol")
+    if proto and parts and parts[0] in PROTOCOL_DIRS:
+        return work_dir(cfg, "protocols", proto.replace(":", "_"), *parts)
+    return work_dir(cfg, *parts)
+
+
+def bad_videos() -> set:
+    f = ROOT / "configs/bad_videos.txt"
+    return {l.split("#")[0].strip() for l in f.read_text().splitlines() if l.split("#")[0].strip()} if f.exists() else set()
+
+
+def apply_protocol(V: pd.DataFrame, proto: str | None) -> pd.DataFrame:
+    if not proto:
+        return V
+    kind, arg = proto.split(":", 1)
+    V = V.copy()
+    if kind == "lomo":
+        held = V["model"] == arg
+        V.loc[held & (V["split"] != "test"), "split"] = "drop"
+        V.loc[~held & (V["split"] == "test"), "split"] = "drop"
+    elif kind == "view":
+        src, dst = arg.split("2")
+        V.loc[(V["view"] == dst) & (V["split"] != "test"), "split"] = "drop"
+        V.loc[(V["view"] == src) & (V["split"] == "test"), "split"] = "drop"
+    else:
+        raise ValueError(proto)
+    return V[V["split"] != "drop"]
+
+
 def videos(cfg) -> pd.DataFrame:
-    """Video table with subset and split (output of 02_labels_and_splits.py)."""
+    """Video table with subset and split (output of 02, updated by 05b), corrupted files removed."""
     f = work_dir(cfg) / "videos.pkl"
     if not f.exists():
         sys.exit(f"{f} not found: run scripts/02_labels_and_splits.py first")
-    return pd.read_pickle(f)
+    V = pd.read_pickle(f)
+    V = V[~V["filename"].isin(bad_videos())]
+    return apply_protocol(V, cfg.get("protocol"))
 
 
 def series_path(cfg, video_id: str) -> Path:
     return work_dir(cfg, "series") / f"{video_id}.pkl"
 
 
-def load_all_series(cfg, ids) -> dict:
+def load_all_series(cfg, ids, min_area: float | None = None) -> dict:
+    """Per-video measurement outputs with the analysis-time minimum object area applied."""
     from matter.pipeline import load
+    from matter.engine.series import apply_min_area
+    thr = cfg["measure"].get("min_object_area", 0.001) if min_area is None else min_area
     out = {}
     for v in ids:
         f = series_path(cfg, v)
         if f.exists():
-            out[v] = load(f)
+            d = load(f)
+            d["objs"] = apply_min_area(d["objs"], thr)
+            out[v] = d
     return out
 
 
@@ -53,3 +104,29 @@ def dev_filenames(cfg) -> set:
         if f.exists():
             names |= {l.strip().replace(".mp4", "") for l in f.read_text().splitlines() if l.strip()}
     return names
+
+
+FROZEN_KEYS = ("perception", "measure", "interaction")
+
+
+def freeze_check(cfg, allow_change: bool = False, note: str = ""):
+    """Record the extraction settings at the start of full extraction (plan §3 '설정 동결'); refuse silent
+    changes afterwards. A deliberate change is logged with its reason in work/freeze_log.jsonl."""
+    snap = {k: cfg[k] for k in FROZEN_KEYS}
+    h = hashlib.sha1(json.dumps(snap, sort_keys=True, default=str).encode()).hexdigest()[:12]
+    f = work_dir(cfg) / "frozen_config.yaml"
+    log = work_dir(cfg) / "freeze_log.jsonl"
+    if not f.exists():
+        f.write_text(yaml.safe_dump(dict(hash=h, settings=snap), allow_unicode=True))
+        with open(log, "a") as fh:
+            fh.write(json.dumps(dict(event="freeze", hash=h, note=note)) + "\n")
+        return h
+    old = yaml.safe_load(f.read_text())
+    if old["hash"] != h:
+        if not allow_change:
+            sys.exit(f"extraction settings differ from the frozen ones ({old['hash']} -> {h}). "
+                     "Re-run with --allow-change --note '<reason>' to record a deliberate change.")
+        with open(log, "a") as fh:
+            fh.write(json.dumps(dict(event="change", old=old["hash"], new=h, note=note)) + "\n")
+        f.write_text(yaml.safe_dump(dict(hash=h, settings=snap), allow_unicode=True))
+    return h

@@ -1,0 +1,2 @@
+# Files that cannot be decoded as full videos (checked on the lab copy with ffprobe, 2026-12-04)
+P35_105_139_e3079e4c16be3b16_processed_k   # Kling 2.5, 1.25 s instead of 4.83 s (truncated)

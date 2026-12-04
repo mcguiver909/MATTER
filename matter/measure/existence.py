@@ -31,6 +31,31 @@ def present_runs(present: np.ndarray):
     return list(zip(np.where(d == 1)[0], np.where(d == -1)[0]))
 
 
+def _leaving(boxes: np.ndarray, e: int, edge_frac: float, k: int = 4) -> bool:
+    """Last box within the edge band AND the box centre moved toward that edge over the last k frames
+    (plan §4.1: '마지막 위치가 가장자리 5% 안이고 그쪽으로 움직였는가')."""
+    b = boxes[e - 1]
+    if not _near_edge(b, edge_frac):
+        return False
+    hist = [boxes[t] for t in range(max(0, e - 1 - k), e) if np.all(np.isfinite(boxes[t]))]
+    if len(hist) < 2:
+        return True                        # no motion history: be conservative (not a verified vanish)
+    c0 = np.array([hist[0][0] + hist[0][2] / 2, hist[0][1] + hist[0][3] / 2])
+    c1 = np.array([hist[-1][0] + hist[-1][2] / 2, hist[-1][1] + hist[-1][3] / 2])
+    v = c1 - c0
+    x, y, w, h = b
+    toward = []
+    if x < edge_frac:
+        toward.append(-v[0])
+    if x + w > 1 - edge_frac:
+        toward.append(v[0])
+    if y < edge_frac:
+        toward.append(-v[1])
+    if y + h > 1 - edge_frac:
+        toward.append(v[1])
+    return max(toward) > 1e-3              # moved toward the edge it touches (a still object at the edge can vanish)
+
+
 def _near_edge(box, edge_frac):
     if box is None or not np.all(np.isfinite(box)):
         return False
@@ -40,9 +65,11 @@ def _near_edge(box, edge_frac):
 
 def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occluded: np.ndarray,
                        reseg_score: np.ndarray, edge_frac: float = 0.05, persistent_s: float = 1.0,
-                       min_gap_frames: int = 3, reseg_thresh: float = 0.5) -> list[Transition]:
+                       min_gap_frames: int = 3, reseg_thresh: float = 0.5,
+                       revealed: np.ndarray | None = None) -> list[Transition]:
     """present[t]: mask present; box[t]: normalised xywh; occluded[t]: last location covered by another mask;
-    reseg_score[t]: best score of a same-name mask re-segmented at the last location (0 if none)."""
+    reseg_score[t]: best score of a same-name mask re-segmented at the last location (0 if none);
+    revealed[t]: the mask first seen at t was covered by another object just before (occlusion released)."""
     T = len(present)
     win = int(round(persistent_s * fps))
     out = []
@@ -58,7 +85,7 @@ def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occlude
         lo, hi = e, (nxt if transient else min(T, e + win))
         last_box = box[e - 1]
         occ = bool(occluded[lo:hi].any())
-        edge = _near_edge(last_box, edge_frac)
+        edge = _leaving(box, e, edge_frac)
         rs = float(np.nanmax(reseg_score[lo:hi])) if hi > lo else 0.0
         found = rs >= reseg_thresh
         ok = not (occ or edge or found) and hi > lo
@@ -74,7 +101,7 @@ def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occlude
         lo, hi = max(0, s - win), s
         if prev_end is not None:
             lo = max(lo, prev_end)
-        occ = bool(occluded[lo:hi].any())
+        occ = bool(occluded[lo:hi].any()) or (revealed is not None and bool(revealed[s]))
         edge = _near_edge(box[s], edge_frac)
         rs = float(np.nanmax(reseg_score[lo:hi])) if hi > lo else 0.0
         found = rs >= reseg_thresh

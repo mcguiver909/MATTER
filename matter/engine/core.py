@@ -1,18 +1,31 @@
 """Interaction-conditioned admissible change, residuals, violation patterns V1–V6, Z and C (plan §4.2–4.3).
 
 Symbols follow the plan:
-  Δ̃_W q   normalised change over window W (rigid: relative to Q_ref; liquid: absolute h/H change)
+  Δ̃_W q   normalised change over window W: relative for rigid size / surface area (Q_ref = stable amount
+           before a decrease, after an increase), absolute for liquid level h/H
   𝒜=[l,u] admissible interval from role sign σ, window W and cause duration D
   r        = max(l − Δ̃, 0, Δ̃ − u);  candidate events have r > 0
   Z        = −log10 p̂, p̂ = (k+1)/(n+1) over normal (CN-train) windows of the same key
   C        = min(c_trk, c_obs, c_meas, c_int)
+Material coverage (plan §4.3 table): rigid V1–V5 (V3/V4 only with background registration), container liquid
+V1–V6, surface liquid V1–V2, deformable existence V1/V2/V5, unknown material existence V1/V2;
+plume / granular / viscoelastic / thin film are exempt (not checked) when material semantics are on.
 """
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import numpy as np
-from .series import ObjSeries, Disc
+from .series import ObjSeries
 
 PATTERNS = ("V1", "V2", "V3", "V4", "V5", "V6")
+RELATIVE = ("size", "area", "area3d")          # proxies normalised by Q_ref
+COVER = {                                      # material -> patterns that may be checked (plan §4.3 table)
+    "rigid": {"V1", "V2", "V3", "V4", "V5"},
+    "liquid": {"V1", "V2", "V3", "V4", "V5", "V6"},
+    "liquid_surface": {"V1", "V2"},
+    "deformable": {"V1", "V2", "V5"},
+    "unknown": {"V1", "V2"},
+}
+EXEMPT = {"plume", "granular", "viscoelastic", "thin_film"}
 
 
 # ------------------------------------------------------------------ normalisation & windows
@@ -27,37 +40,54 @@ def theil_sen(t: np.ndarray, y: np.ndarray) -> float:
     return float(np.median((y[j] - y[i])[ok] / dt[ok])) if ok.any() else np.nan
 
 
-def q_ref(s: ObjSeries, a: float, W: float, slope_thr: float | None) -> float:
-    """Stable reference amount before time a: median q in [a-W, a]; NaN if not stable (plan v3.8)."""
-    m = (s.t >= a - W) & (s.t <= a) & s.Uq
+def _src(s: ObjSeries, proxy: str):
+    return s.area if proxy == "area" else s.q
+
+
+def q_ref(s: ObjSeries, a: float, W: float, slope_thr: float | None, proxy: str | None = None,
+          side: str = "before") -> float:
+    """Stable reference amount: median over [a−W, a] (before) or [a, a+W] (after); NaN if not stable."""
+    proxy = proxy or s.proxy
+    src = _src(s, proxy)
+    m = ((s.t >= a - W) & (s.t <= a)) if side == "before" else ((s.t >= a) & (s.t <= a + W))
+    m &= np.isfinite(src) & (s.present if proxy == "area" else True)
     if m.sum() < 2:
         return np.nan
     if slope_thr is not None and np.isfinite(slope_thr):
-        b = theil_sen(s.t[m], s.q[m])
+        med = np.median(src[m])
+        b = theil_sen(s.t[m], src[m] / (med if proxy in RELATIVE and med > 1e-9 else 1.0))
         if np.isfinite(b) and abs(b) > slope_thr:
             return np.nan
-    return float(np.median(s.q[m]))
+    return float(np.median(src[m]))
 
 
-def norm_delta(s: ObjSeries, a: float, b: float, W: float, slope_thr=None, proxy: str | None = None) -> float:
-    """Δ̃ between the samples nearest to a and b; rigid relative, liquid absolute."""
+def norm_delta(s: ObjSeries, a: float, b: float, W: float, slope_thr=None, proxy: str | None = None,
+               eps: float | None = None) -> float:
+    """Δ̃ between the samples nearest to a and b.
+    Relative proxies: Δ / Q_ref with Q_ref = stable amount before a (decrease) or after b (increase);
+    Unknown (NaN) when Q_ref is not stable or Q_ref <= ε_M. Level: absolute Δ(h/H)."""
     proxy = proxy or s.proxy
-    src = s.area if proxy == "area" else s.q
-    ia, ib = np.argmin(abs(s.t - a)), np.argmin(abs(s.t - b))
+    src = _src(s, proxy)
+    if len(s.t) == 0:
+        return np.nan
+    ia, ib = int(np.argmin(abs(s.t - a))), int(np.argmin(abs(s.t - b)))
     qa, qb = src[ia], src[ib]
-    if not (np.isfinite(qa) and np.isfinite(qb)) or (proxy != "area" and not (s.Uq[ia] and s.Uq[ib])):
+    if not (np.isfinite(qa) and np.isfinite(qb)):
         return np.nan
     d = qb - qa
-    if proxy in ("size", "area"):
-        ref = q_ref(s, a, W, slope_thr) if proxy == "size" else qa
-        if not np.isfinite(ref) or ref <= 1e-6:
+    if proxy in RELATIVE:
+        if proxy == "area":
+            ref = qa if d <= 0 else qb
+        else:
+            ref = q_ref(s, a, W, slope_thr, proxy, "before") if d <= 0 else q_ref(s, b, W, slope_thr, proxy, "after")
+        floor = eps if (eps is not None and proxy == "size") else 1e-6
+        if not np.isfinite(ref) or ref <= floor:
             return np.nan
         return d / ref
-    return d   # level: absolute change of h/H
+    return d
 
 
 def windows(s: ObjSeries, W: float, step: float | None = None):
-    """Window starts on a grid (non-overlapping when step=None -> step=W)."""
     step = step or W
     if len(s.t) == 0:
         return np.zeros(0)
@@ -67,23 +97,30 @@ def windows(s: ObjSeries, W: float, step: float | None = None):
 # ------------------------------------------------------------------ thresholds container
 @dataclass
 class Thresholds:
-    """Calibrated values; key = (material, proxy, W) or (material, proxy). Missing key -> Unknown."""
+    """Calibrated values. Missing key -> Unknown (never merged across incompatible keys)."""
     theta: dict = field(default_factory=dict)        # (mat, proxy, W) -> θ
     slope: dict = field(default_factory=dict)        # (mat, proxy) -> |β| quantile
     kappa: dict = field(default_factory=dict)        # (mat, proxy, kind) -> rate per s
-    delta_min: dict = field(default_factory=dict)    # (mat, proxy, D_bin) -> min cumulative change
+    delta_min: dict = field(default_factory=dict)    # (mat, proxy, D_bin, role) -> min cumulative change
     eps_m: dict = field(default_factory=dict)        # (mat, proxy) -> measurement error
-    null: dict = field(default_factory=dict)         # (mat, proxy, pattern, W) -> sorted residual array
-    disc_rate: dict = field(default_factory=dict)    # (mat, kind) -> (k, n) normal windows with verified transition
+    null: dict = field(default_factory=dict)         # (mat, proxy, pattern, W[, role]) -> sorted residuals
+    disc_rate: dict = field(default_factory=dict)    # (mat, kind) -> (k, n)
     n_scenes: dict = field(default_factory=dict)
-    pooled_material: bool = False                    # R-agn / R-mat-obs: ignore material in keys
+    ci: dict = field(default_factory=dict)           # threshold -> (lo, hi) scene-bootstrap 95% CI
+    pooled_material: bool = False
+    alpha: float = 0.01
 
     def key_mat(self, m: str) -> str:
-        return "*" if self.pooled_material else m
+        if self.pooled_material:
+            return "*"
+        return "liquid" if m == "liquid" else m
 
 
-def admissible(th: Thresholds, s: ObjSeries, a: float, W: float, use_relations: bool, proxy: str):
-    """𝒜 = [l, u] for window [a, a+W]; None if θ is unavailable (Unknown)."""
+def admissible(th: Thresholds, s: ObjSeries, a: float, W: float, use_relations: bool, proxy: str,
+               t_change: float | None = None, tol: float = 0.1, role_free: bool = False):
+    """𝒜 = [l, u] for window [a, a+W]; None if θ (or a needed κ) is unavailable (Unknown).
+    A relation widens 𝒜 only if its evidence started no later than the change onset t_change (+tol): the cause
+    must precede the effect (plan §4.2 step 1)."""
     m = th.key_mat(s.material)
     theta = th.theta.get((m, proxy, W))
     if theta is None:
@@ -91,10 +128,14 @@ def admissible(th: Thresholds, s: ObjSeries, a: float, W: float, use_relations: 
     l, u = -theta, theta
     if use_relations:
         for r in s.active_rels(a, a + W):
+            if t_change is not None and r.t_s > t_change + tol:
+                continue
             k = th.kappa.get((m, proxy, r.kind))
             if k is None:
                 return None
-            if r.sign > 0:
+            if role_free:                                # ablation: context without source/sink roles
+                u, l = max(u, k * W + theta), min(l, -(k * W + theta))
+            elif r.sign > 0:
                 u = max(u, k * W + theta)
             elif r.sign < 0 or r.kind == "cut":
                 l = min(l, -(k * W + theta))
@@ -116,6 +157,12 @@ def z_score(th: Thresholds, key, r: float) -> float:
     return float(-np.log10((k + 1) / (len(null) + 1)))
 
 
+def z_is_capped(th: Thresholds, key, r: float) -> bool:
+    """True when r exceeds every normal window (Z = log10(n+1), tied with all such events)."""
+    null = th.null.get(key)
+    return bool(null is not None and len(null) and np.isfinite(r) and r > null[-1])
+
+
 # ------------------------------------------------------------------ events
 @dataclass
 class Event:
@@ -123,37 +170,42 @@ class Event:
     obj: str
     material: str
     pattern: str
-    t: float            # representative time (start of violation)
+    t: float            # representative time (plan §5.2 table)
     t_confirm: float    # evidence complete
     r: float
     Z: float
     C: float
-    source: str         # continuous | discrete
-    tags: tuple = ()    # e.g. ("reverse",): change opposite to the role's expected direction
+    source: str         # continuous | discrete | q1
+    tags: tuple = ()    # e.g. ("reverse",)
 
 
-def _conf(s: ObjSeries, a: float, b: float, c_int: float = 1.0) -> float:
+def _conf(s: ObjSeries, a: float, b: float, c_int: float = 1.0, proxy: str | None = None) -> float:
+    proxy = proxy or s.proxy
     m = (s.t >= a) & (s.t <= b)
     if m.sum() == 0:
         return 0.0
     half = (a + b) / 2
     c_trk = float(np.nanmedian(s.c_trk[m])) if np.isfinite(s.c_trk[m]).any() else 0.0
     left, right = m & (s.t <= half), m & (s.t >= half)
-    c_obs = min(s.Uq[left].mean() if left.any() else 0.0, s.Uq[right].mean() if right.any() else 0.0) \
-        if s.proxy in ("size", "level") else min(s.present[left].mean() if left.any() else 0.0, 1.0)
+    U = np.isfinite(_src(s, proxy)) & (s.present if proxy == "area" else True) if proxy in ("size", "level", "area", "area3d") \
+        else s.present
+    c_obs = min(U[left].mean() if left.any() else 0.0, U[right].mean() if right.any() else 0.0)
     c_meas = float(np.nanmedian(s.c_meas[m])) if np.isfinite(s.c_meas[m]).any() else 0.0
     return float(min(c_trk, c_obs, c_meas, c_int))
 
 
 def _conf_disc(s: ObjSeries, dsc, Ws: float) -> float:
-    """Discrete existence transition: the object is (by definition) not measurable after it vanishes, so
-    confidence = min(tracking and measurement quality just before the transition, transition verification)."""
-    m = (s.t >= dsc.t - Ws) & (s.t <= dsc.t) & s.present
+    """Existence events: c_trk just before a vanish (just after an appearance), times the transition's c_meas."""
+    if dsc.kind in ("vanish", "count_down"):
+        m = (s.t >= dsc.t - Ws) & (s.t <= dsc.t) & s.present
+    else:
+        m = (s.t >= dsc.t) & (s.t <= dsc.t + Ws) & s.present
+    if m.sum() == 0:
+        m = (abs(s.t - dsc.t) <= Ws) & s.present
     if m.sum() == 0:
         return 0.0
     c_trk = float(np.nanmedian(s.c_trk[m])) if np.isfinite(s.c_trk[m]).any() else 0.0
-    c_meas = float(np.nanmedian(s.c_meas[m])) if np.isfinite(s.c_meas[m]).any() else 0.0
-    return float(min(c_trk, c_meas, dsc.c_meas))
+    return float(min(c_trk, dsc.c_meas))
 
 
 def rel_conf(s: ObjSeries, a: float, b: float) -> float:
@@ -161,110 +213,208 @@ def rel_conf(s: ObjSeries, a: float, b: float) -> float:
     return min([r.c for r in rs]) if rs else 1.0
 
 
+def q1_filter(s: ObjSeries, th: Thresholds, cfg: dict, proxy: str):
+    """Measurement quality Q1 (plan §4.3): within 1 s, >= 3 direction changes with amplitude < θ -> U = 0;
+    amplitude >= θ with confident tracking -> V5 (flicker-like recovery) candidates.
+    Returns (filtered series, list of (t0, t1, amplitude_norm) candidates, number of Q1 noise segments)."""
+    Ws = cfg["engine"]["windows"]["short"]
+    m = th.key_mat(s.material)
+    theta = th.theta.get((m, proxy, Ws))
+    src = _src(s, proxy)
+    if theta is None or len(s.t) < 4:
+        return s, [], 0
+    bad = np.zeros(len(s.t), bool)
+    cands, nseg = [], 0
+    for a in np.arange(s.t[0], s.t[-1] - 1.0 + 1e-9, 0.5):
+        mm = (s.t >= a) & (s.t <= a + 1.0) & np.isfinite(src)
+        y = src[mm]
+        if len(y) < 4:
+            continue
+        ref = np.median(y) if proxy in RELATIVE else 1.0
+        ref = ref if ref > 1e-9 else 1.0
+        steps = np.diff(y) / ref
+        d = np.sign(steps)
+        nz = d != 0
+        flips = int((d[nz][1:] != d[nz][:-1]).sum()) if nz.sum() > 1 else 0
+        if flips < 3:
+            continue
+        amp = float((y.max() - y.min()) / ref)
+        big = steps[np.abs(steps) >= theta]
+        big_flips = int((np.sign(big[1:]) != np.sign(big[:-1])).sum()) if len(big) > 1 else 0
+        if amp < theta:
+            bad |= mm                                    # small oscillation: measurement noise -> U = 0
+            nseg += 1
+        elif big_flips >= 2 and np.nanmedian(s.c_trk[mm]) >= 0.5:
+            cands.append((a, a + 1.0, amp - theta))       # repeated large changes: V5 (flicker) candidate
+    if not bad.any():
+        return s, cands, nseg
+    q = s.q.copy()
+    area = s.area.copy()
+    if proxy == "area":
+        area[bad] = np.nan
+    else:
+        q[bad] = np.nan
+    return replace(s, q=q, area=area), cands, nseg
+
+
+def _onset_time(s: ObjSeries, a: float, b: float, proxy: str) -> float:
+    """First time inside [a, b] where the cumulative change from a reaches half of the window's change."""
+    src = _src(s, proxy)
+    m = np.where((s.t >= a) & (s.t <= b) & np.isfinite(src))[0]
+    if len(m) < 2:
+        return a
+    c = src[m] - src[m[0]]
+    tot = c[-1]
+    if tot == 0:
+        return a
+    hit = np.where(np.sign(tot) * c >= abs(tot) / 2)[0]
+    return float(s.t[m[hit[0]]]) if len(hit) else a
+
+
+def _max_step_time(s: ObjSeries, a: float, b: float, proxy: str) -> float:
+    src = _src(s, proxy)
+    m = np.where((s.t >= a) & (s.t <= b) & np.isfinite(src))[0]
+    if len(m) < 2:
+        return a
+    d = np.abs(np.diff(src[m]))
+    return float(s.t[m[int(np.argmax(d)) + 1]])
+
+
 def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=True, proxy=None,
-           material_semantics=True) -> tuple[list[Event], list[float]]:
-    """Run V1–V6 on one object. Returns (events, check-window confidences for coverage)."""
+           material_semantics=True, role_free=False, q_variant: str | None = None) -> tuple[list[Event], list[float]]:
+    """Run V1–V6 on one object. Returns (events, check-window confidences of this object)."""
     proxy = proxy or s.proxy
+    if q_variant and q_variant in s.alt:
+        s = replace(s, q=s.alt[q_variant])              # e.g. 'nocam': rigid size without camera correction
     Ws, Wg = cfg["engine"]["windows"]["short"], cfg["engine"]["windows"]["long"]
     m = th.key_mat(s.material)
+    if material_semantics and s.material in EXEMPT:
+        return [], []                                   # out of scope: exempt, not "checked and normal"
+    allowed = COVER.get(s.material, {"V1", "V2"}) if material_semantics else set(PATTERNS)
+    cont = proxy in ("size", "level", "area", "area3d")
+    s, q1_cands, _ = q1_filter(s, th, cfg, proxy) if cont else (s, [], 0)
     slope_thr = th.slope.get((m, proxy))
     eps = th.eps_m.get((m, proxy))
     events, check_conf = [], []
-    cont = proxy in ("size", "level", "area")
     step = max(np.median(np.diff(s.t)) if len(s.t) > 1 else Ws, 1e-3)
+    step = max(step, Ws / 4)
 
-    # coverage: confidence of every non-overlapping short window (independent of violations)
-    for a in windows(s, Ws):
-        check_conf.append(_conf(s, a, a + Ws, rel_conf(s, a, a + Ws)) if cont else
+    for a in windows(s, Ws):                            # coverage: every non-overlapping W_s window
+        check_conf.append(_conf(s, a, a + Ws, rel_conf(s, a, a + Ws), proxy) if cont else
                           float(np.nanmedian(s.c_trk[(s.t >= a) & (s.t <= a + Ws)])) if len(s.t) else 0.0)
 
     if cont:
         for W, pats in ((Ws, ("V1", "V2")), (Wg, ("V3", "V4"))):
+            if not (set(pats) & allowed):
+                continue
             for a in windows(s, W, step):
                 if s.in_unknown_context(a, a + W):
                     continue
-                d = norm_delta(s, a, a + W, W, slope_thr, proxy)
-                lu = admissible(th, s, a, W, use_relations, proxy)
+                d = norm_delta(s, a, a + W, W, slope_thr, proxy, eps)
+                t_ch = _max_step_time(s, a, a + W, proxy) if W == Ws else _onset_time(s, a, a + W, proxy)
+                lu = admissible(th, s, a, W, use_relations, proxy, t_ch, role_free=role_free)
                 r = residual(d, lu)
                 if not (np.isfinite(r) and r > 0):
                     continue
                 if W == Ws:
                     pat = "V1" if d < lu[0] else "V2"
+                    t_rep = _max_step_time(s, a, a + W, proxy)
                 else:
                     mm = (s.t >= a) & (s.t <= a + W)
-                    src = s.area if proxy == "area" else s.q
-                    b = theil_sen(s.t[mm], src[mm] / (np.nanmedian(src[mm]) if proxy in ("size", "area") else 1.0))
+                    src = _src(s, proxy)
+                    med = np.nanmedian(src[mm]) if mm.any() else np.nan
+                    b = theil_sen(s.t[mm], src[mm] / (med if proxy in RELATIVE and med > 1e-9 else 1.0))
                     if not np.isfinite(b) or slope_thr is None or abs(b) <= slope_thr:
                         continue
                     pat = "V3" if b < 0 else "V4"
-                C = _conf(s, a, a + W, rel_conf(s, a, a + W))
+                    t_rep = a
+                if pat not in allowed:
+                    continue
+                C = _conf(s, a, a + W, rel_conf(s, a, a + W), proxy)
                 Z = z_score(th, (m, proxy, pat, W), r)
-                events.append(Event(s.video_id, s.obj, s.material, pat, a, a + W, r, Z, C, "continuous"))
+                events.append(Event(s.video_id, s.obj, s.material, pat, t_rep, a + W, r, Z, C, "continuous"))
 
     # discrete existence / count transitions (not passed through the residual)
     for dsc in s.disc:
         if not dsc.verified or dsc.explained:
             continue
         if material_semantics and s.material == "plume" and dsc.kind == "vanish":
-            continue    # dispersing plume is normal
+            continue
         if s.in_unknown_context(dsc.t - Ws, dsc.t + Ws):
             continue
         pat = {"vanish": "V1", "appear": "V2", "count_up": "V2", "count_down": "V1"}[dsc.kind]
-        if use_relations and s.active_rels(dsc.t - Ws, dsc.t + Ws):
-            r_ = s.active_rels(dsc.t - Ws, dsc.t + Ws)[0]
-            if (r_.kind == "cut" and dsc.kind == "count_up") or (r_.kind == "pour" and dsc.kind == "appear" and s.material == "liquid"):
+        if pat not in allowed:
+            continue
+        if use_relations:
+            rs = [r_ for r_ in s.active_rels(dsc.t - Ws, dsc.t + Ws) if r_.t_s <= dsc.t]
+            if any((r_.kind == "cut" and dsc.kind == "count_up") or
+                   (r_.kind == "pour" and dsc.kind == "appear" and s.material.startswith("liquid") and r_.sign > 0) or
+                   (r_.kind == "wipe" and dsc.kind == "vanish" and s.material.startswith("liquid")) for r_ in rs):
                 continue
         k, n = th.disc_rate.get((m, dsc.kind), (None, None))
         Z = float(-np.log10((k + 1) / (n + 1))) if k is not None else np.nan
         C = _conf_disc(s, dsc, Ws)
         events.append(Event(s.video_id, s.obj, s.material, pat, dsc.t, dsc.t_confirm, np.inf, Z, C, "discrete"))
 
-    # V5: return to the pre-decrease amount after a V1/V3 event
+    # V5: return to the pre-decrease amount after a V1/V3 event, via an increase candidate (r > 0)
     v5 = []
-    for e in events:
-        if e.pattern not in ("V1", "V3"):
-            continue
-        if e.source == "discrete":
-            back = [d for d in s.disc if d.kind == "appear" and d.verified and d.t > e.t and d.transient]
-            if back:
-                k, n = th.disc_rate.get((m, "appear"), (None, None))
-                Z = float(-np.log10((k + 1) / (n + 1))) if k is not None else np.nan
-                v5.append(Event(s.video_id, s.obj, s.material, "V5", back[0].t, back[0].t_confirm, np.inf, Z,
-                                min(e.C, back[0].c_meas), "discrete"))
-            continue
-        if eps is None or not cont:
-            continue
-        src = s.area if proxy == "area" else s.q
-        i_pre = np.argmin(abs(s.t - e.t))
-        q_pre = src[i_pre]
-        later = np.where((s.t > e.t_confirm) & np.isfinite(src))[0]
-        for i in later:
-            dd = (src[i] - q_pre) / (q_pre if proxy in ("size", "area") and q_pre > 1e-6 else 1.0)
-            if abs(dd) <= eps:
-                v5.append(Event(s.video_id, s.obj, s.material, "V5", s.t[i], s.t[i], abs(dd), e.Z, e.C, "continuous"))
-                break
+    if "V5" in allowed:
+        for e in events:
+            if e.pattern not in ("V1", "V3"):
+                continue
+            if e.source == "discrete":
+                back = [d for d in s.disc if d.kind == "appear" and d.verified and d.t > e.t and d.transient]
+                if back:
+                    k, n = th.disc_rate.get((m, "appear"), (None, None))
+                    Z = float(-np.log10((k + 1) / (n + 1))) if k is not None else np.nan
+                    v5.append(Event(s.video_id, s.obj, s.material, "V5", back[0].t, back[0].t_confirm, np.inf, Z,
+                                    min(e.C, _conf_disc(s, back[0], Ws)), "discrete"))
+                continue
+            if eps is None or not cont:
+                continue
+            src = _src(s, proxy)
+            pre = q_ref(s, e.t, Ws, None, proxy, "before")
+            if not np.isfinite(pre):
+                continue
+            later = np.where((s.t > e.t_confirm) & np.isfinite(src))[0]
+            if not len(later):
+                continue
+            i_min = later[np.argmin(src[later])] if len(later) else None
+            theta = th.theta.get((m, proxy, Ws))
+            if theta is None:
+                continue
+            for i in later[later > i_min] if i_min is not None else []:
+                rise = (src[i] - src[i_min]) / (pre if proxy in RELATIVE and pre > 1e-9 else 1.0)
+                back_err = (src[i] - pre) / (pre if proxy in RELATIVE and pre > 1e-9 else 1.0)
+                if rise > theta and abs(back_err) <= eps:
+                    C = min(e.C, _conf(s, float(s.t[i_min]), float(s.t[i]), 1.0, proxy))
+                    v5.append(Event(s.video_id, s.obj, s.material, "V5", float(s.t[i_min]), float(s.t[i]),
+                                    rise - theta, e.Z, C, "continuous"))
+                    break
+        for (t0, t1, amp) in q1_cands:                   # Q1: large repeated changes with confident tracking
+            C = _conf(s, t0, t1, rel_conf(s, t0, t1), proxy)
+            v5.append(Event(s.video_id, s.obj, s.material, "V5", t0, t1, amp,
+                            z_score(th, (m, proxy, "V1", Ws), amp), C, "q1"))
     events += v5
 
     # V6: expected state change mismatch (whole cause interval is one window, role-signed change)
-    if use_v6 and use_relations and proxy == "level":
+    if use_v6 and use_relations and not role_free and proxy == "level" and "V6" in allowed:
         for rel in s.rels:
             spec = v6_spec(s, rel, th, cfg, proxy)
             if spec is None:
-                continue                      # Unknown for this relation
+                continue
             (l, u), dbin = spec
             d = rel.sign * norm_delta(s, rel.t_s, rel.t_e, rel.t_e - rel.t_s, slope_thr, proxy)
             r = residual(d, (l, u))
             if np.isfinite(r) and r > 0 and d < l:
                 theta = th.theta.get((m, proxy, Wg))
                 tags = ("reverse",) if d < -theta else ()
-                C = _conf(s, rel.t_s, rel.t_e, rel.c)
+                C = _conf(s, rel.t_s, rel.t_e, rel.c, proxy)
                 Z = z_score(th, (m, proxy, "V6", dbin, _role(rel)), r)
                 events.append(Event(s.video_id, s.obj, s.material, "V6", rel.t_s, rel.t_e, r, Z, C, "continuous", tags))
-    # reverse tag on V1/V3 inside a pour interval for the sink (plan §4.3, counted with V6 as well)
-    for i, e in enumerate(events):
+    for i, e in enumerate(events):                       # reverse tag on V1/V3 inside a pour interval of the sink
         if e.pattern in ("V1", "V3") and any(r.kind == "pour" and r.sign > 0 for r in s.active_rels(e.t, e.t_confirm)):
-            events[i] = Event(*[getattr(e, f) for f in ("video_id", "obj", "material", "pattern", "t", "t_confirm",
-                                                        "r", "Z", "C", "source")], tags=tuple(set(e.tags) | {"reverse"}))
+            events[i] = replace(e, tags=tuple(sorted(set(e.tags) | {"reverse"})))
     return merge(events, cfg["engine"]["merge_gap_s"]), check_conf
 
 
@@ -272,15 +422,9 @@ def _role(rel) -> str:
     return "sink" if rel.sign > 0 else "source"
 
 
-def v6_spec(s: ObjSeries, rel, th: "Thresholds", cfg: dict, proxy: str):
-    """Admissible interval for the V6 window of one pour relation, or None (= Unknown).
-
-    𝒜_V6 = [δ_min(D, role), κD + θ] on the role-signed change σΔ_D. Unknown when
-      · the cause is shorter than v6_min_cause_s, or D falls outside calibrated duration bins
-      · δ_min, κ, θ or ε_M is not calibrated for this key (too few normal scenes)
-      · δ_min <= ε_M  (the lower bound is inside measurement noise: "did not rise" is not decidable)
-      · l > u          (inconsistent bounds)
-    """
+def v6_spec(s: ObjSeries, rel, th: Thresholds, cfg: dict, proxy: str):
+    """𝒜_V6 = [δ_min(D, role), κD + θ] on the role-signed change σΔ_D, or None (Unknown) when the cause is too
+    short, D is outside calibrated bins, a value is not calibrated, δ_min <= ε_M, or l > u."""
     if rel.kind != "pour" or rel.sign == 0:
         return None
     D = rel.t_e - rel.t_s
@@ -300,13 +444,17 @@ def v6_spec(s: ObjSeries, rel, th: "Thresholds", cfg: dict, proxy: str):
     return (l, u), dbin
 
 
-def checkable(s: ObjSeries, th: "Thresholds", cfg: dict, use_relations=True, use_v6=True, proxy=None) -> set:
+def checkable(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=True, proxy=None,
+              material_semantics=True) -> set:
     """Patterns that could actually be checked for this object (feature value −1 when never checkable)."""
     proxy = proxy or s.proxy
+    if material_semantics and s.material in EXEMPT:
+        return set()
+    allowed = COVER.get(s.material, {"V1", "V2"}) if material_semantics else set(PATTERNS)
     Ws, Wg = cfg["engine"]["windows"]["short"], cfg["engine"]["windows"]["long"]
     m = th.key_mat(s.material)
     out = set()
-    if proxy in ("size", "level", "area"):
+    if proxy in ("size", "level", "area", "area3d"):
         for W, pats in ((Ws, ("V1", "V2")), (Wg, ("V3", "V4"))):
             if W == Wg and th.slope.get((m, proxy)) is None:
                 continue
@@ -317,15 +465,17 @@ def checkable(s: ObjSeries, th: "Thresholds", cfg: dict, use_relations=True, use
                     break
         if th.eps_m.get((m, proxy)) is not None and out & {"V1", "V3"}:
             out.add("V5")
-    if any(d.verified for d in s.disc):
-        out |= {"V1", "V2", "V5"}
+    if s.present.any() or any(d.verified for d in s.disc):
+        out |= {"V1", "V2"}
+        if any(d.verified for d in s.disc):
+            out.add("V5")
     if use_v6 and use_relations and proxy == "level":
         for rel in s.rels:
             if v6_spec(s, rel, th, cfg, proxy) is not None and \
                     np.isfinite(norm_delta(s, rel.t_s, rel.t_e, rel.t_e - rel.t_s, None, proxy)):
                 out.add("V6")
                 break
-    return out
+    return out & allowed
 
 
 def duration_bin(D: float) -> str:
@@ -333,13 +483,13 @@ def duration_bin(D: float) -> str:
 
 
 def merge(events: list[Event], gap: float) -> list[Event]:
-    """Merge same object & pattern events closer than `gap`; keep the strongest Z."""
+    """Merge same object & pattern events overlapping or closer than `gap`; start time, strongest Z."""
     out = []
     for e in sorted(events, key=lambda x: (x.obj, x.pattern, x.t)):
         if out and out[-1].obj == e.obj and out[-1].pattern == e.pattern and e.t - out[-1].t_confirm <= gap:
             prev = out[-1]
             keep = e if (np.nan_to_num(e.Z, nan=-1) > np.nan_to_num(prev.Z, nan=-1)) else prev
-            out[-1] = Event(prev.video_id, prev.obj, prev.material, prev.pattern, prev.t,
+            out[-1] = Event(prev.video_id, prev.obj, prev.material, prev.pattern, min(prev.t, e.t),
                             max(prev.t_confirm, e.t_confirm), keep.r, keep.Z, max(prev.C, e.C), keep.source,
                             tuple(sorted(set(prev.tags) | set(e.tags))))
         else:
@@ -347,11 +497,27 @@ def merge(events: list[Event], gap: float) -> list[Event]:
     return out
 
 
-def video_score(events: list[Event], check_conf: list[float], tau_c: float) -> tuple[float, dict]:
-    """max Z over trusted events; 0 if trusted windows exist but no trusted event; NaN = Unknown."""
-    trusted_windows = [c for c in check_conf if c >= tau_c]
-    cov = dict(n_windows=len(check_conf), n_trusted=len(trusted_windows))
+def _flat(x):
+    if len(x) and isinstance(x[0], (list, tuple, np.ndarray)):
+        return [v for sub in x for v in sub]
+    return list(x)
+
+
+def video_score(events: list[Event], check_conf, tau_c: float, mode: str = "max") -> tuple[float, dict]:
+    """max Z over trusted events (ablations: mean of top 3, event count); 0 if trusted windows exist but no
+    trusted event; NaN = Unknown. check_conf may be flat or per object."""
+    per_obj = check_conf if (len(check_conf) and isinstance(check_conf[0], (list, tuple, np.ndarray))) else [check_conf]
+    flat = _flat(check_conf)
+    trusted_windows = [c for c in flat if c >= tau_c]
+    cov = dict(n_windows=len(flat), n_trusted=len(trusted_windows), n_obj=len(per_obj),
+               n_obj_trusted=sum(1 for o in per_obj if any(c >= tau_c for c in o)))
     if not trusted_windows:
         return np.nan, cov
-    ev = [e for e in events if e.C >= tau_c and np.isfinite(e.Z)]
-    return (max(e.Z for e in ev) if ev else 0.0), cov
+    ev = sorted([e.Z for e in events if e.C >= tau_c and np.isfinite(e.Z)], reverse=True)
+    if not ev:
+        return 0.0, cov
+    if mode == "top3":
+        return float(np.mean(ev[:3])), cov
+    if mode == "count":
+        return float(len(ev)), cov
+    return float(ev[0]), cov
