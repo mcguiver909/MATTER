@@ -30,7 +30,7 @@ perception:
     output_prob_thresh: 0.5
     offload_video_to_cpu: true                # frames kept in CPU memory (false OOMs on 24 GB with all models loaded)
     autocast_bf16: true                       # bfloat16 autocast as in the official SAM 3 video examples
-    grounding_batch_size: 4                   # detector frames per batch (SAM 3.1 default 16 needs > 24 GB)
+    grounding_batch_size: 1                   # 1 = detector frame by frame (SAM 3.1 batches 16: > 24 GB, and its batched path can hit an empty chunk)
     postprocess_batch_size: 4                 # frames accumulated before mask postprocessing (default 16)
     max_prompts: 4                            # v3.15: caption object prompts per video (plan v3.14: 6) + tool prompts
     min_area_frac: 0.0005                     # extraction keeps masks >= 0.05% (sensitivity grid lower end)

@@ -95,9 +95,15 @@ class Sam3Tracker:
         # The SAM 3.1 builder is tuned for 80 GB cards: the detector grounds 16 frames per batch and the
         # postprocessing waits for 16 frames. On a 24 GB RTX 3090 this alone runs out of memory, so both are
         # set from the config (results are the same; only the batching changes).
+        # grounding_batch_size <= 1 turns batched grounding off: the detector then runs frame by frame (the
+        # single-GPU path), which also avoids an empty-chunk IndexError of the batched path in this SAM 3.1
+        # version (chunk_end is clipped to the tracking bound, so a chunk can start at that bound).
         m = getattr(self.predictor, "model", None)
-        if m is not None and hasattr(m, "batched_grounding_batch_size"):
-            m.batched_grounding_batch_size = int(c.get("grounding_batch_size", 4))
+        gbs = int(c.get("grounding_batch_size", 1))
+        if m is not None and hasattr(m, "use_batched_grounding"):
+            m.use_batched_grounding = gbs > 1
+        if m is not None and hasattr(m, "batched_grounding_batch_size") and gbs > 1:
+            m.batched_grounding_batch_size = gbs
         if m is not None and hasattr(m, "postprocess_batch_size"):
             m.postprocess_batch_size = int(c.get("postprocess_batch_size", 4))
         self.torch = torch
