@@ -108,7 +108,7 @@ def perceive(row, models: Models, cfg) -> dict:
     T = len(frames)
     prompts = build_prompts(row["caption"], int(C["sam3"].get("max_prompts", 6)))
     all_prompts = prompts["objects"] + [p for p in prompts["extra"] if p not in prompts["objects"]]
-    sam = models.sam.track(row["video_path"], all_prompts, T, fps, downsample=4)
+    sam = models.sam.track(row["video_path"], all_prompts, T, fps, downsample=4, frames=frames)
     t_sam = time.time() - t0
 
     # ID linking (DINOv2 appearance at track endpoints)

@@ -29,12 +29,13 @@ perception:
     max_num_objects: 16
     output_prob_thresh: 0.5
     offload_video_to_cpu: true                # frames kept in CPU memory (false OOMs on 24 GB with all models loaded)
+    sam_fps: 8                                # v3.15 time budget: SAM tracks ~8 fps (every 3rd frame at 24 fps), held per native frame; measurement is 4 fps
     autocast_bf16: true                       # bfloat16 autocast as in the official SAM 3 video examples
     grounding_batch_size: 1                   # 1 = detector frame by frame (SAM 3.1 batches 16: > 24 GB, and its batched path can hit an empty chunk)
     postprocess_batch_size: 4                 # frames accumulated before mask postprocessing (default 16)
     max_prompts: 4                            # v3.15: caption object prompts per video (plan v3.14: 6) + tool prompts
     min_area_frac: 0.0005                     # extraction keeps masks >= 0.05% (sensitivity grid lower end)
-    redetect_every_s: 1.0                     # v3.15 (v3.14: 0.5); 0 turns re-detection off
+    redetect_every_s: 0.0                     # off: the SAM 3.1 detector already runs on every tracked frame and adds new objects (v3.14: 0.5)
     redetect_horizon_s: 0.5                   # v3.15: each re-detection tracks 0.5 s (v3.14: 2 x interval)
     start_frame: first                        # v3.15: one forward pass (v3.14: 'best' = 2 passes, both directions)
     max_rechecks: 8                           # v3.15 (v3.14: 24) crop re-segmentations per video

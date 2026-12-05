@@ -173,11 +173,36 @@ class Sam3Tracker:
             yield dict(resp, outputs=out)
 
     # ------------------------------------------------------------------ main
-    def track(self, video_path: str, prompts: list[str], n_frames: int, fps: float, downsample: int = 4) -> dict:
-        """prompt -> {"main": {frame -> dets}, "redetect": [{frame -> dets}, ...]} (+ "_seconds", "_meta")."""
+    def track(self, video_path: str, prompts: list[str], n_frames: int, fps: float, downsample: int = 4,
+              frames: np.ndarray | None = None) -> dict:
+        """prompt -> {"main": {frame -> dets}, "redetect": [{frame -> dets}, ...]} (+ "_seconds", "_meta").
+
+        With sam_fps set (and the native frames given), SAM runs on every k-th frame (k = round(fps / sam_fps))
+        and each result is held for the k native frames that follow it, so every native frame index still
+        has detections. MATTER measures at 4 fps, so tracking at ~8 fps keeps every measured frame."""
+        sam_fps = float(self.cfg.get("sam_fps") or 0)
+        stride = max(1, int(round(fps / sam_fps))) if (sam_fps > 0 and frames is not None) else 1
+        if stride > 1:
+            from PIL import Image
+            idx = list(range(0, n_frames, stride))
+            out = self._track(lambda: self._start([Image.fromarray(frames[i]) for i in idx]),
+                              prompts, len(idx), fps / stride, downsample)
+            for text, v in out.items():
+                if text.startswith("_"):
+                    continue
+                v["main"] = _expand(v["main"], idx, stride, n_frames)
+                v["redetect"] = [_expand(r, idx, stride, n_frames) for r in v["redetect"]]
+                v["start_frame"] = idx[v["start_frame"]] if v["start_frame"] < len(idx) else 0
+            out["_meta"]["sam_stride"] = stride
+            return out
+        out = self._track(lambda: self._start(str(video_path)), prompts, n_frames, fps, downsample)
+        out["_meta"]["sam_stride"] = 1
+        return out
+
+    def _track(self, start, prompts, n_frames, fps, downsample):
         P = self.predictor
         out, t0 = {}, time.time()
-        sid = self._start(str(video_path))
+        sid = start()
         try:
             for k, text in enumerate(prompts):
                 if k:
@@ -231,6 +256,19 @@ class Sam3Tracker:
             if len(d["probs"]):
                 best = max(best, float(np.nanmax(d["probs"])))
         return best
+
+
+def _expand(per: dict, idx: list[int], stride: int, n_frames: int) -> dict:
+    """Map SAM results on the sub-sampled sequence (keys 0..len(idx)-1) back to native frame indices, holding
+    each result for the `stride` native frames it stands for."""
+    out = {}
+    for j, d in per.items():
+        if j >= len(idx):
+            continue
+        s0 = idx[j]
+        for t in range(s0, min(s0 + stride, n_frames)):
+            out[t] = d
+    return out
 
 
 def _flatten(per: dict, n_frames: int, min_area_frac: float, prompt: str, src: str) -> list[dict]:
