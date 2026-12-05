@@ -10,14 +10,14 @@ import pickle
 import traceback
 from pathlib import Path
 from _common import parser, setup, videos, series_path, work_dir, dev_filenames, freeze_check
-from matter.pipeline import Models, perceive, measure, save
+from matter.pipeline import save_raw, Models, perceive, measure, save
 
 p = parser(__doc__)
 p.add_argument("--shard", type=int, default=0)
 p.add_argument("--nshards", type=int, default=1)
 p.add_argument("--subsets", default="P,P_unk,HN,CN")
 p.add_argument("--only", default=None, help="text file of stems (e.g. configs/pilot16.txt); skips the freeze check")
-p.add_argument("--keep-raw", default=None, help="text file of stems whose raw perception output is kept")
+p.add_argument("--keep-raw", default=None, help="'all', or a text file of stems whose raw perception output is kept (gzip)")
 p.add_argument("--allow-change", action="store_true")
 p.add_argument("--note", default="")
 a, cfg = setup(p)
@@ -28,7 +28,9 @@ if a.only:
     V = V[V["video_id"].isin(names) | V["filename"].isin(names)]
 else:
     print("frozen settings:", freeze_check(cfg, a.allow_change, a.note))
-keep = dev_filenames(cfg) | ({l.strip() for l in Path(a.keep_raw).read_text().splitlines()} if a.keep_raw else set())
+keep_all = a.keep_raw == "all"
+keep = dev_filenames(cfg) | ({l.strip() for l in Path(a.keep_raw).read_text().splitlines()}
+                             if a.keep_raw and not keep_all else set())
 V = V.sort_values("video_id").iloc[a.shard::a.nshards]
 M = Models(cfg)
 done = fail = 0
@@ -39,9 +41,8 @@ for _, row in V.iterrows():
     try:
         P = perceive(row, M, cfg)
         save(measure(row, P, cfg), out)
-        if row["filename"] in keep:
-            with open(work_dir(cfg, "raw") / f"{row['video_id']}.pkl", "wb") as f:
-                pickle.dump(P, f)
+        if keep_all or row["filename"] in keep:
+            save_raw(P, work_dir(cfg, "raw") / f"{row['video_id']}.pkl")
         done += 1
     except Exception:  # noqa: BLE001
         fail += 1

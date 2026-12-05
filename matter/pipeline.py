@@ -608,5 +608,25 @@ def save(out: dict, path: Path):
 
 
 def load(path: Path) -> dict:
+    path = Path(path)
+    if path.suffix == ".gz":
+        import gzip
+        with gzip.open(path, "rb") as f:
+            return pickle.load(f)
     with open(path, "rb") as f:
         return pickle.load(f)
+
+
+def save_raw(P: dict, path: Path, compress: bool = True):
+    """Raw perception output for stage-B re-measurement. gzip level 1: masks (bool) shrink a lot, the
+    float16 point maps and flows less; written to a temp name and renamed so a crash leaves no half file."""
+    import gzip
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    final = path.with_suffix(".pkl.gz") if compress else path
+    tmp = final.with_name(final.name + ".tmp")
+    opener = (lambda q: gzip.open(q, "wb", compresslevel=1)) if compress else (lambda q: open(q, "wb"))
+    with opener(tmp) as f:
+        pickle.dump(P, f, protocol=5)
+    tmp.replace(final)
+    return final
