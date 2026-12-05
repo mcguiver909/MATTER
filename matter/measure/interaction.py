@@ -113,29 +113,49 @@ def _relations(on: np.ndarray, score: np.ndarray, fps: float, min_s: float, gap_
 def detect_pour(stream: dict | None, containers: dict, n_frames: int, fps: float, *, taps: dict | None = None,
                 stream_prob: np.ndarray | None = None, flows: dict | None = None, flow_scale: float = 0.5,
                 tilt_min: float = 20.0, min_s: float = 0.3, gap_s: float = 0.2, flow_only_c: float = 0.4,
-                flow_min_px: float = 1.0) -> list[Relation]:
+                flow_min_px: float = 1.0, contents: dict | None = None, touch_frac: float = 0.01,
+                tilt_unknown_c: float = 0.5) -> list[Relation]:
     """containers: {track_index: {t: mask}}; taps: {track_index: {t: mask}} (tap / dripper / faucet).
     stream: {t: mask} union of 'stream of liquid' tracks, or None. flows: {t: (h, w, 2) flow at flow_scale}.
+    contents: {container: {t: mask}} liquid held by each container; the stream touching the liquid counts as
+    touching its container (fix F5: a stream leaving the liquid surface of a bowl). Touch dilation scales with
+    the mask size (touch_frac of the diagonal, at least 3 px). A source whose tilt is unknown (round mask, no
+    reliable axis) is accepted with confidence capped at tilt_unknown_c (V6 then stays below τ_C, but the
+    relation still widens the admissible change). The outcome (level change) is never used as evidence.
     Returns relations with src/dst = container track indices."""
     tilts = {k: tilt_series(m, n_frames) for k, m in containers.items()}
+    shape = next((m.shape for d in containers.values() for m in d.values() if m is not None), None)
+    dil = max(3, int(round(touch_frac * float(np.hypot(*shape))))) if shape is not None else 3
+    dil += 1 - dil % 2                                   # odd kernel
+
+    def touch_c(sm, k, t):
+        if touch(sm, containers[k].get(t), dil):
+            return True
+        return contents is not None and k in contents and touch(sm, contents[k].get(t), dil)
     pair_on: dict = {}
     for t in range(n_frames):
         s = None if stream is None else stream.get(t)
         cand = []                                   # (src, dst, score, evidence)
         if s is not None and s.any():
-            touching = [k for k, m in containers.items() if touch(s, m.get(t))]
+            touching = [k for k in containers if touch_c(s, k, t)]
             p_s = 1.0 if stream_prob is None or not np.isfinite(stream_prob[t]) else float(stream_prob[t])
-            tap_src = [k for k, m in (taps or {}).items() if touch(s, m.get(t))]
+            tap_src = [k for k, m in (taps or {}).items() if touch(s, m.get(t), dil)]
             for dst in touching:
                 cd = centroid(containers[dst].get(t))
                 for src in touching:
                     if src == dst:
                         continue
                     cs = centroid(containers[src].get(t))
-                    tl = tilts[src][t]
-                    if cs is None or cd is None or cs[0] >= cd[0] or not (np.isfinite(tl) and tl > tilt_min):
+                    if cs is None or cd is None or cs[0] >= cd[0]:
                         continue
-                    cand.append((src, dst, min(p_s, min(1.0, tl / (2 * tilt_min))), "mask"))
+                    tl = tilts[src][t]
+                    if np.isfinite(tl):
+                        if tl <= tilt_min:
+                            continue
+                        sc = min(p_s, min(1.0, tl / (2 * tilt_min)))
+                    else:
+                        sc = min(p_s, tilt_unknown_c)    # tilt unknown: weak evidence only
+                    cand.append((src, dst, sc, "mask"))
                 for tp in tap_src:
                     cand.append((("tap", tp), dst, p_s, "mask"))
         elif flows is not None and t in flows:

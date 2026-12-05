@@ -7,12 +7,16 @@ import pickle
 import numpy as np
 import pandas as pd
 from _common import parser, setup, videos, load_all_series, wd, work_dir, ROOT
+from matter.pipeline import load as load_raw
 from matter.engine.rules import run_objects
 from matter.engine.core import video_score
 from matter.diagnostics import event_evidence, auto_attribution
 
 p = parser(__doc__)
 p.add_argument("--list", default=str(ROOT / "configs/pilot16.txt"))
+p.add_argument("--series", default="series", help="measurement folder under work/ (e.g. series_pilot_v2)")
+p.add_argument("--raw", default="raw", help="raw perception folder under work/ (e.g. raw_pilot_v1)")
+p.add_argument("--out", default="pilot_cards", help="output folder under work/")
 a, cfg = setup(p)
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
@@ -21,10 +25,10 @@ import matplotlib.pyplot as plt  # noqa: E402
 V = videos(cfg).set_index("filename")
 stems = [l.strip().replace(".mp4", "") for l in open(a.list) if l.strip()]
 ids = {s: V.loc[s, "video_id"] for s in stems if s in V.index}
-data = load_all_series(cfg, ids.values())
+data = load_all_series(cfg, ids.values(), folder=a.series)
 thf = wd(cfg, "calib") / "thresholds_mat.pkl"
 th = pickle.load(open(thf, "rb")) if thf.exists() else None
-out_dir = wd(cfg, "pilot_cards")
+out_dir = wd(cfg, a.out)
 rows = []
 for stem, vid in ids.items():
     if vid not in data:
@@ -32,8 +36,9 @@ for stem, vid in ids.items():
     row, d = V.loc[stem], data[vid]
     card = dict(video=stem, subset=row["subset"], caption=row.get("caption"), stats=d["stats"],
                 relations=d["relations"], timing=d["timing"], objects=[], events=[])
-    raw_f = work_dir(cfg, "raw") / f"{vid}.pkl"
-    P = pickle.load(open(raw_f, "rb")) if raw_f.exists() else None
+    raw_f = next((f for f in (work_dir(cfg, a.raw) / f"{vid}.pkl", work_dir(cfg, a.raw) / f"{vid}.pkl.gz")
+                  if f.exists()), None)
+    P = load_raw(raw_f) if raw_f is not None else None
     n_obj = max(len(d["objs"]), 1)
     fig = plt.figure(figsize=(7.2, 2.2 + 1.4 * n_obj))
     gs = fig.add_gridspec(1 + n_obj, 4, height_ratios=[1.6] + [1] * n_obj)

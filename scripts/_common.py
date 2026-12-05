@@ -80,18 +80,18 @@ def videos(cfg) -> pd.DataFrame:
     return apply_protocol(V, cfg.get("protocol"))
 
 
-def series_path(cfg, video_id: str) -> Path:
-    return work_dir(cfg, "series") / f"{video_id}.pkl"
+def series_path(cfg, video_id: str, folder: str = "series") -> Path:
+    return work_dir(cfg, folder) / f"{video_id}.pkl"
 
 
-def load_all_series(cfg, ids, min_area: float | None = None) -> dict:
+def load_all_series(cfg, ids, min_area: float | None = None, folder: str = "series") -> dict:
     """Per-video measurement outputs with the analysis-time minimum object area applied."""
     from matter.pipeline import load
     from matter.engine.series import apply_min_area
     thr = cfg["measure"].get("min_object_area", 0.001) if min_area is None else min_area
     out = {}
     for v in ids:
-        f = series_path(cfg, v)
+        f = series_path(cfg, v, folder)
         if f.exists():
             d = load(f)
             d["objs"] = apply_min_area(d["objs"], thr)

@@ -151,10 +151,64 @@ GPU 1대면: `python scripts/04_extract.py $S`
 - 진행 확인: `tail -n 3 work/extract_*.log` / 끝난 개수: `ls work/series | wc -l` (목표 약 2,500 — 2단계 출력의 P + HN + CN 합)
 - 실패한 영상: `work/logs/extract_fail_*.txt` (영상 몇 개 실패는 괜찮다. 수백 개면 들고 오기)
 
-끝나면:
+끝나면 바로 5.5로 간다 (05b는 5.5의 마지막에 한다).
+
+---
+
+## 5.5 측정 수정 반영 → 다시 재기 (2026-12-06 추가, `docs/MEASURE_FIX_PLAN.md`)
+
+추출 중에 저장된 측정값(`work/series`)은 수정 전 코드로 잰 것이다. 원시 결과(`work/raw`)로 **측정만 다시** 한다.
+SAM·MoGe·RAFT는 다시 안 돌린다. CPU만 쓰므로 VideoMAE 학습(GPU)과 동시에 돌린다.
+
+**주의: 추출이 다 끝난 뒤에 `git pull` 한다.** 설정 파일의 측정 항목이 바뀌어서, 추출 중에 받아 두면
+끊긴 샤드를 다시 띄울 때 설정 동결 검사가 거부한다.
+
+**① 추출 끝났는지 확인**
 ```bash
+source ~/ghj/env.sh
+ls work/series | wc -l                                   # 약 3,231
+ps aux | grep 04_extract | grep -v grep | wc -l          # 0 이면 끝
+ls work/logs/extract_fail_* 2>/dev/null | wc -l          # 실패 영상 수
+```
+
+**② M0 학습 먼저 시작 (GPU, 측정 수정과 무관)**
+```bash
+CUDA_VISIBLE_DEVICES=0 nohup python scripts/09_train_videomae.py $S --task e3 > work/vmae_e3.log 2>&1 &
+sleep 120; tail -n 5 work/vmae_e3.log                    # 처음 몇 분 에러 없이 도는지 확인
+```
+
+**③ 코드 받기 + 테스트 (1분)**
+```bash
+git pull
+python -m pytest -q                                      # 61 passed 확인
+```
+
+**④ 파일럿 16개로 먼저 확인 (몇 분)**
+```bash
+python scripts/05_remeasure.py $S --raw raw_pilot_v1 --out series_pilot_v2 --workers 8
+python scripts/05c_compare_measure.py $S --a series_pilot_v1 --b series_pilot_v2
+python scripts/12_pilot_cards.py $S --series series_pilot_v2 --raw raw_pilot_v1 --out pilot_cards_v2
+```
+비교표에서 볼 것: `q_ok`(측정 비율)가 떨어지지 않는지, `bgF`(배경 실패)가 줄었는지, `level`(수위 측정 수)이 늘었는지,
+`common_mode`(크기 공통 오차로 거른 비율), 마지막 줄의 수위 못 잰 사유 분포. 표를 찍어서 보내면 같이 본다.
+카드(`work/pilot_cards_v2/`)에서는 1.6배 튀던 영상, 가장자리 6배 영상, "수위 0" 영상을 다시 본다.
+화면의 `mean … s/video`로 전체 시간을 계산한다 (영상당 초 × 3,231 ÷ workers).
+
+**⑤ 전체 다시 재기**
+```bash
+nproc                                                    # CPU 코어 수
+nohup python scripts/05_remeasure.py $S --out series_v2 --workers 16 --note "F1-F7 measurement fixes" > work/remeasure.log 2>&1 &
+tail -n 2 work/remeasure.log                             # 진행·남은 시간
+```
+`--workers`는 코어 수의 절반 정도 (VideoMAE 데이터 로딩도 CPU를 쓴다). 끊기면 같은 명령에 `--skip-existing`.
+실패 영상은 `work/series_v2/*.remeasure_fail.txt`.
+
+**⑥ 새 측정값으로 교체 → 이후 단계**
+```bash
+mv work/series work/series_v1_extract && mv work/series_v2 work/series
 python scripts/05b_resolve_p_unknown.py $S          # "물질 안 적힌" 위반을 영상 속 물질로 배정
 ```
+그다음 6 → 7 → 8(특징·융합)로 간다. M0 학습이 끝나 있어야 8의 융합 모델을 돌릴 수 있다.
 
 ---
 
@@ -186,7 +240,7 @@ R-agn → R-mat-obs → R-mat → R-full(MATTER), R-pvb, R-pvb-cal. τ_C·τ_vid
 python scripts/08_build_features.py $S --caption
 ```
 
-VideoMAE-B 미세조정. e3(메인)이 필수, e4는 여유 있으면. GPU가 2대 이상이면 동시에:
+VideoMAE-B 미세조정. e3(메인)이 필수, e4는 여유 있으면. **5.5 ②에서 e3를 이미 시작했으면 e3는 건너뛴다.** GPU가 2대 이상이면 동시에:
 ```bash
 CUDA_VISIBLE_DEVICES=0 python scripts/09_train_videomae.py $S --task e3 > work/vmae_e3.log 2>&1 &
 CUDA_VISIBLE_DEVICES=1 python scripts/09_train_videomae.py $S --task e4 > work/vmae_e4.log 2>&1 &

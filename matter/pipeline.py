@@ -20,13 +20,16 @@ from pathlib import Path
 import numpy as np
 
 from .video import read_frames
-from .perception.prompts import build_prompts, STREAM_PROMPT, CONTAINERS, TAPS, NOUN2MAT
+from .perception.prompts import build_prompts, STREAM_PROMPT, CONTAINERS, TAPS, NOUN2MAT, GENERIC
 from .perception.sam3_tracker import to_tracks
 from .perception.linking import link_tracks, endpoint_crops
 from .measure.existence import detect_transitions, occlusion_flags, present_runs
 from .measure.rigid import rigid_quantity
 from .measure.liquid import fill_level
 from .measure.interaction import detect_pour, detect_wipe, detect_cut
+from .measure.scale import frame_scale_series, common_mode_frames
+from .measure.guards import (touches_border, merge_duplicate_containers, union_masks, assign_container,
+                             mask_aspect, box_fill, LEVEL_REASONS)
 from .engine.series import ObjSeries, Disc, Rel
 
 FOODS = {"apple", "orange", "lemon", "potato", "onion", "egg", "tomato", "carrot", "banana", "broccoli",
@@ -239,7 +242,9 @@ def measure(row, P: dict, cfg) -> dict:
     recheck = P.get("recheck", {})
     use_cam = M.get("camera_correction", True)
 
-    audited = [k for k, tr in enumerate(tracks) if tr["prompt"] not in TOOL_PROMPTS]
+    # F6: collective / vague prompts (collection, pair, item ...) are not audited as single objects
+    generic_excluded = sorted({tr["prompt"] for tr in tracks if tr["prompt"] in GENERIC})
+    audited = [k for k, tr in enumerate(tracks) if tr["prompt"] not in TOOL_PROMPTS and tr["prompt"] not in GENERIC]
     by_prompt: dict = {}
     for k, tr in enumerate(tracks):
         by_prompt.setdefault(tr["prompt"], []).append(k)
@@ -267,6 +272,26 @@ def measure(row, P: dict, cfg) -> dict:
             bg_ref = np.stack([ys[kk], xs[kk]], 1)
     bg_ok = np.zeros(len(S_idx), bool)
     rigid_diag = []
+    edge_px = int(M.get("edge_exclude_px", 1))
+
+    # F1: per-frame depth scale against frame 0 from background depth ratios (fallback when RANSAC fails)
+    scale = None
+    if use_cam and M.get("scale_fallback", True) and bg_ref is not None:
+        scale = frame_scale_series(P["points"], P["valid"], union, bg_ref, _propagate, P["flows"],
+                                   static_px=float(M.get("static_flow_px", 0.5)),
+                                   mad_max=float(M.get("scale_mad_max", 0.05)),
+                                   min_pts=int(M.get("scale_min_pts", 30)))
+    n_fallback = n_edge_rigid = 0
+
+    # F2: containers — duplicate tracks of one physical container are merged before liquids are assigned
+    cont_ids = [j for j in range(len(tracks)) if tracks[j]["prompt"] in CONTAINERS]
+    cont_rep = merge_duplicate_containers({j: tracks[j]["masks"] for j in cont_ids},
+                                          float(M.get("container_merge_iou", 0.6))) if cont_ids else {}
+    cont_groups: dict = {}
+    for j, r in cont_rep.items():
+        cont_groups.setdefault(r, []).append(j)
+    cmerged = {r: union_masks({j: tracks[j]["masks"] for j in mem}, mem) for r, mem in cont_groups.items()}
+    level_reasons = {r: 0 for r in LEVEL_REASONS}
 
     # ---------------- per-object series
     objs, track_ok, occl_ratio, flicker = [], [], [], 0
@@ -345,6 +370,9 @@ def measure(row, P: dict, cfg) -> dict:
                     for i in range(first, len(S_idx)):
                         if not present[i]:
                             continue
+                        if touches_border(tr["masks"].get(int(S_idx[i])), edge_px):
+                            n_edge_rigid += 1                 # F3: object cut by the frame border -> Unknown
+                            continue
                         bgi = _propagate(bg0, P["flows"][first:i], G)
                         obi = _propagate(obj_px, P["flows"][first:i], G)
                         mi = mask_at(k, S_idx[i])
@@ -362,50 +390,85 @@ def measure(row, P: dict, cfg) -> dict:
                             cur_bg = ref_bg3[keep_b]
                         res = rigid_quantity(ref_bg3[keep_b], cur_bg, ref_ob3[keep_o], cur_ob,
                                              M["ransac_iters"], M["ransac_inlier_px"], rng=rng)
+                        c_fac = 1.0
+                        if not res["valid"] and scale is not None and scale["ok"][i] and scale["ok"][first]:
+                            # F1 fallback: background RANSAC failed (textureless background, too few flow
+                            # correspondences) -> scale from the median background depth ratio
+                            res = rigid_quantity(None, None, ref_ob3[keep_o], cur_ob, M["ransac_iters"],
+                                                 M["ransac_inlier_px"], rng=rng,
+                                                 s_bg_override=scale["s"][i] / scale["s"][first])
+                            c_fac = 0.8
+                            n_fallback += int(res["valid"])
                         bg_ok[i] |= res["valid"]
                         if res["valid"]:
                             q[i] = res["q"]
-                            c_meas[i] = min(res["bg_inlier"], res["obj_inlier"])
+                            c_meas[i] = c_fac * min(res["bg_inlier"], res["obj_inlier"])
                             rigid_diag.append((1 - res["obj_inlier"], res.get("obj_residual", np.nan)))
         elif mat == "liquid":
-            cont, best = None, 0
-            for j in range(len(tracks)):
-                if tracks[j]["prompt"] not in CONTAINERS:
-                    continue
-                ov = _overlap(tr["masks"], tracks[j]["masks"])
-                if ov > best:
-                    best, cont = ov, j
+            # F2: containment-based assignment (LabPics-style) on merged container tracks
+            cont, _ = assign_container(tr["masks"], cmerged, float(M.get("liquid_contain_min", 0.5)))
             stream_k = by_prompt.get(STREAM_PROMPT, [])
             if cont is None:
                 series_mat = "liquid_surface"            # surface liquid: 3D area from the point map
                 for i, t in enumerate(S_idx):
                     m = mask_at(k, t)
                     if m is not None and m.any():
+                        if touches_border(tr["masks"].get(int(t)), edge_px):
+                            continue                     # F3: area cut by the frame border
                         q[i] = surface_area_3d(P["points"][i], m & P["valid"][i])
                         c_meas[i] = float(P["valid"][i][m].mean())
             else:
-                inserts = [j for j in range(len(tracks)) if j not in (k, cont) and tracks[j]["prompt"] != STREAM_PROMPT
-                           and material.get(j) != "liquid"]
+                group = set(cont_groups[cont])
+                cnat = cmerged[cont]                     # merged container masks at tracker resolution
+                # usual height/width of this container (aspect, robust to the camera moving closer / away)
+                h_ok = [mask_aspect(m) for m in cnat.values() if m is not None and m.any()
+                        and not touches_border(m, edge_px)]
+                h_ref = float(np.median(h_ok)) if h_ok else np.nan
+                h_min = float(M.get("container_height_min_ratio", 0.85))
+                inserts = [j for j in range(len(tracks)) if j != k and j not in group
+                           and tracks[j]["prompt"] != STREAM_PROMPT and material.get(j) != "liquid"]
+                seen = False                             # liquid already seen inside this container
                 for i, t in enumerate(S_idx):
-                    cm, lm = mask_at(cont, t), mask_at(k, t)
-                    if cm is None:
+                    cn = cnat.get(int(t))
+                    if cn is None or not cn.any():
+                        level_reasons["no_container"] += 1
                         continue
+                    if touches_border(cn, edge_px):
+                        level_reasons["edge"] += 1       # F3
+                        continue
+                    if np.isfinite(h_ref) and mask_aspect(cn) < h_min * h_ref:
+                        level_reasons["truncated"] += 1  # F4: upper part hidden -> H and h/H would be wrong
+                        continue
+                    cm, lm = _resize(cn, G).astype(bool), mask_at(k, t)
                     sm = None
                     for s_ in stream_k:
                         x = mask_at(s_, t)
                         sm = x if sm is None else (sm | x if x is not None else sm)
-                    # excluded-volume check: another object inside the container below the rim -> U^Q = 0
+                    # another object over the container below the rim: in front of it (occluded) or inside it
+                    # (excluded volume) -> U^Q = 0
                     ys_c = np.nonzero(cm.any(1))[0]
                     inside = np.zeros_like(cm)
                     if len(ys_c):
                         inside[ys_c.min() + max(1, (ys_c.max() - ys_c.min()) // 8):] = True
                     inside &= cm
-                    if any((mask_at(j, t) is not None) and (mask_at(j, t) & inside).sum() > 0.02 * max(inside.sum(), 1)
-                           for j in inserts):
+                    hit = [j for j in inserts if (mask_at(j, t) is not None)
+                           and (mask_at(j, t) & inside).sum() > 0.02 * max(inside.sum(), 1)]
+                    if hit:
+                        front = any(tracks[j]["prompt"] in TOOL_PROMPTS or tracks[j]["prompt"] in CONTAINERS
+                                    for j in hit)
+                        level_reasons["occluded" if front else "inserted"] += 1
+                        continue
+                    has_liq = lm is not None and bool((lm & box_fill(cm)).any())
+                    if not has_liq and seen:
+                        # F2-b: the liquid was seen in this container before and its mask is missing now —
+                        # a segmentation miss, not an empty container (GAUGE: missing stays missing)
+                        level_reasons["liquid_missing"] += 1
                         continue
                     lv = fill_level(cm, lm if lm is not None else np.zeros(G, bool), sm, M["tilt_max_deg"])
+                    level_reasons[lv["reason"] if lv["reason"] in level_reasons else "few_columns"] += 1
                     if lv["valid"]:
                         q[i], c_meas[i] = lv["q"], lv["col_frac"] if lv["reason"] == "ok" else 1.0
+                    seen |= has_liq
         else:
             c_meas = present.astype(np.float32)             # existence-only materials
 
@@ -417,6 +480,21 @@ def measure(row, P: dict, cfg) -> dict:
                       c_trk, c_meas, disc, alt={"nocam": q_nocam} if series_mat == "rigid" else {})
         objs.append(o)
         obj_of[k] = o
+
+    # ---------------- F1: common-mode size change across rigid objects = camera / depth error -> Unknown
+    rig = [o for o in objs if o.material == "rigid"]
+    cm_frames = np.zeros(len(S_idx), bool)
+    if len(rig) >= int(M.get("common_mode_min_objs", 2)):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_a = np.stack([np.log(o.q.astype(float)) / 3.0 for o in rig])
+        cm_frames = common_mode_frames(log_a, float(M.get("common_mode_dev", 0.10)),
+                                       float(M.get("common_mode_spread", 0.05)),
+                                       int(M.get("common_mode_min_objs", 2)))
+        for o in rig:
+            o.q[cm_frames] = np.nan
+            o.c_meas[cm_frames] = 0.0
+    if any(o.material in ("rigid", "liquid") for o in objs):    # Unknown count after the common-mode check
+        unknown_cnt = sum(int((o.present & ~np.isfinite(o.q)).sum()) for o in objs if o.material in ("rigid", "liquid"))
 
     # ---------------- counts N_k(t) per name, U^N and count transitions not explained by single tracks
     count_series = {}
@@ -438,7 +516,9 @@ def measure(row, P: dict, cfg) -> dict:
                                          False, float(np.mean(UN[lo:hi]))))
 
     # ---------------- interactions (evidence separate from outcome, plan §4.2)
-    rel_log, cut_ref = interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, count_series)
+    inter_diag: dict = {}
+    rel_log, cut_ref = interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, count_series,
+                                    cmerged=cmerged, info=inter_diag)
 
     H, W = P["frame_shape"]
     boxes = [tracks[k]["box"] for k in audited]
@@ -453,14 +533,20 @@ def measure(row, P: dict, cfg) -> dict:
                  bg_fail_ratio=float(1 - bg_ok.mean()) if len(bg_ok) else 1.0,
                  rigid_reject_ratio=float(np.nanmean(rd[:, 0])) if len(rd) else np.nan,
                  rigid_residual=float(np.nanmedian(rd[:, 1])) if len(rd) else np.nan,
-                 id_switches=int(P.get("id_switches", 0)), score_source=P.get("score_source"))
+                 id_switches=int(P.get("id_switches", 0)), score_source=P.get("score_source"),
+                 common_mode_ratio=float(cm_frames.mean()) if len(cm_frames) else 0.0,
+                 scale_fallback_used=int(n_fallback), edge_excluded_rigid=int(n_edge_rigid),
+                 level_reasons=dict(level_reasons), containers_merged=int(len(cont_rep) - len(cont_groups)),
+                 pour_miss=inter_diag.get("pour_miss"), generic_excluded=generic_excluded,
+                 caption_noun_coverage=_noun_coverage(prompts, tracks))
     return dict(objs=objs, stats=stats, duration=float(T / fps), relations=rel_log, cut_v6_reference=cut_ref,
                 counts={k: (v[0].astype(np.int16), v[1]) for k, v in count_series.items()},
                 pvb=pvb, timing=P.get("timing", {}))
 
 
 # ------------------------------------------------------------------ interactions
-def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, count_series):
+def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, count_series, cmerged=None,
+                 info: dict | None = None):
     """Detect pour / wipe / cut on the tracker mask grid, attach role-signed relations to the audited series.
     Returns (relation log, cut-V6 reference records)."""
     I = cfg["interaction"]
@@ -479,7 +565,10 @@ def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, co
     depth = {int(S_idx[i]): cv2.resize(p[..., 2].astype(np.float32), (mask_shape[1], mask_shape[0]),
                                         interpolation=cv2.INTER_NEAREST) for i, p in enumerate(P.get("points", []))}
     log, cut_ref = [], []
-    containers = {k: tracks[k]["masks"] for k, tr in enumerate(tracks) if tr["prompt"] in CONTAINERS}
+    # one entry per physical container (duplicate tracks merged, fix F2), so a container is never paired with
+    # its own duplicate as source and sink
+    containers = cmerged if cmerged is not None else \
+        {k: tracks[k]["masks"] for k, tr in enumerate(tracks) if tr["prompt"] in CONTAINERS}
     taps = {k: tracks[k]["masks"] for k, tr in enumerate(tracks) if tr["prompt"] in TAPS}
     stream_ids = by_prompt.get(STREAM_PROMPT, [])
     stream, sprob = None, None
@@ -491,16 +580,26 @@ def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, co
             sprob = np.fmax(sprob, tracks[s]["c_trk"][:T])
     liquids = [k for k in audited if obj_of[k].material.startswith("liquid")]
     holder = {}
-    for k in liquids:
-        ov = {c: _overlap(tracks[k]["masks"], m) for c, m in containers.items()}
-        if ov and max(ov.values()) > 0:
-            holder[k] = max(ov, key=ov.get)
+    for k in liquids:                                          # same containment rule as the level (F2)
+        c, _ = assign_container(tracks[k]["masks"], containers, float(cfg["measure"].get("liquid_contain_min", 0.5)))
+        if c is not None:
+            holder[k] = c
 
     # pour
+    contents: dict = {}
+    for k, c in holder.items():                              # liquid held by each container (F5)
+        for t, mk in tracks[k]["masks"].items():
+            d = contents.setdefault(c, {})
+            d[t] = mk.copy() if t not in d else (d[t] | mk if d[t].shape == mk.shape else d[t])
+    rels = []
     if containers and (stream is not None or flows):
         rels = detect_pour(stream, containers, T, fps, taps=taps, stream_prob=sprob,
                            flows=flows if stream is None else None, flow_scale=fscale, tilt_min=I["tilt_min_deg"],
-                           min_s=I["pour_min_stream_s"], gap_s=I["gap_s"], flow_only_c=I["flow_only_c"])
+                           min_s=I["pour_min_stream_s"], gap_s=I["gap_s"], flow_only_c=I["flow_only_c"],
+                           contents=contents, touch_frac=float(I.get("touch_frac", 0.01)),
+                           tilt_unknown_c=float(I.get("tilt_unknown_c", 0.5)))
+    if info is not None:
+        info["pour_miss"] = _pour_miss_reason(row, rels, containers, stream, contents)
         for r in rels:
             src_liq = [k for k, c in holder.items() if r.src is not None and c == r.src]
             dst_liq = [k for k, c in holder.items() if c == r.dst]
@@ -581,6 +680,37 @@ def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, co
         if any(w in cap for w in ("mix", "stir", "whisk", "blend")) and o.material.startswith("liquid"):
             o.unknown_context.append(span)
     return log, cut_ref
+
+
+def _noun_coverage(prompts: dict, tracks: list) -> float:
+    """F7: fraction of the audited caption nouns that got at least one track (missed main objects are a
+    perception limit that re-measurement cannot fix; reported as coverage)."""
+    nouns = [n for n in prompts.get("objects", []) if n not in GENERIC and n not in TOOL_PROMPTS]
+    if not nouns:
+        return float("nan")
+    seen = {tr["prompt"] for tr in tracks if np.asarray(tr["area"]).max(initial=0) > 0}
+    return float(np.mean([n in seen for n in nouns]))
+
+
+POUR_WORDS = ("pour", "fill", "refill", "decant")
+
+
+def _pour_miss_reason(row, rels, containers, stream, contents):
+    """Why a caption that mentions pouring produced no pour relation (None when not applicable)."""
+    cap = ((row.get("caption") if hasattr(row, "get") else row["caption"]) or "").lower()
+    if not any(w in cap for w in POUR_WORDS) or any(r.kind == "pour" for r in rels):
+        return None
+    if len(containers) < 2:
+        return "containers_lt2"
+    if stream is None:
+        return "no_stream_track"
+    from .measure.interaction import touch
+    best = 0
+    for t, sm in stream.items():
+        n = sum(1 for k, d in containers.items()
+                if touch(sm, d.get(t), 3) or touch(sm, contents.get(k, {}).get(t), 3))
+        best = max(best, n)
+    return "stream_touches_lt2" if best < 2 else "tilt_or_short"
 
 
 def _split_surface(o: ObjSeries, tr: dict, swept_mask: np.ndarray, P: dict, fps: float):

@@ -61,18 +61,29 @@ def ransac_similarity(src, dst, iters=500, thresh=0.02, min_inliers=8, rng=None)
     return dict(s=s, R=R, t=t, inlier_ratio=float(best.mean()), ok=True, residual=float(np.median(err)))
 
 
-def rigid_quantity(ref_bg, cur_bg, ref_obj, cur_obj, iters=500, thresh=0.02, min_inlier_ratio=0.5, rng=None):
+def rigid_quantity(ref_bg, cur_bg, ref_obj, cur_obj, iters=500, thresh=0.02, min_inlier_ratio=0.5, rng=None,
+                   s_bg_override=None):
     """q = a^3 for one frame pair, with background depth-scale correction.
 
     ref_bg/cur_bg: matched background 3D points [N,3]; ref_obj/cur_obj: matched object points [M,3].
-    Returns dict(q, a, s_bg, bg_inlier, obj_inlier, valid).
+    s_bg_override: background scale from another source (median depth ratio, fix F1); skips the background
+    RANSAC. Returns dict(q, a, s_bg, bg_inlier, obj_inlier, valid, bg_source).
     """
-    bg = ransac_similarity(ref_bg, cur_bg, iters, thresh, rng=rng)
+    if s_bg_override is not None:
+        if not (np.isfinite(s_bg_override) and s_bg_override > 0):
+            return dict(q=np.nan, a=np.nan, s_bg=np.nan, bg_inlier=0.0, obj_inlier=0.0, valid=False,
+                        bg_source="depth_ratio")
+        bg = dict(ok=True, s=float(s_bg_override), inlier_ratio=1.0)
+    else:
+        bg = ransac_similarity(ref_bg, cur_bg, iters, thresh, rng=rng)
+    src = "depth_ratio" if s_bg_override is not None else "ransac"
     if not bg["ok"] or bg["inlier_ratio"] < min_inlier_ratio:
-        return dict(q=np.nan, a=np.nan, s_bg=bg["s"], bg_inlier=bg["inlier_ratio"], obj_inlier=0.0, valid=False)
+        return dict(q=np.nan, a=np.nan, s_bg=bg["s"], bg_inlier=bg["inlier_ratio"], obj_inlier=0.0, valid=False,
+                    bg_source=src)
     cur_obj_fixed = np.asarray(cur_obj, float) / bg["s"]          # undo depth-scale drift
     ob = ransac_similarity(ref_obj, cur_obj_fixed, iters, thresh, min_inliers=6, rng=rng)
     if not ob["ok"]:
-        return dict(q=np.nan, a=np.nan, s_bg=bg["s"], bg_inlier=bg["inlier_ratio"], obj_inlier=ob["inlier_ratio"], valid=False)
+        return dict(q=np.nan, a=np.nan, s_bg=bg["s"], bg_inlier=bg["inlier_ratio"], obj_inlier=ob["inlier_ratio"],
+                    valid=False, bg_source=src)
     return dict(q=ob["s"] ** 3, a=ob["s"], s_bg=bg["s"], bg_inlier=bg["inlier_ratio"],
-                obj_inlier=ob["inlier_ratio"], obj_residual=ob["residual"], valid=True)
+                obj_inlier=ob["inlier_ratio"], obj_residual=ob["residual"], valid=True, bg_source=src)

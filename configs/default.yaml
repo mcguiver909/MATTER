@@ -62,6 +62,18 @@ measure:
   ransac_inlier_px: 0.02                      # in normalised 3D units after scale fix
   camera_correction: true                     # ablation: false disables the background scale fix
   seed: 0
+  # measurement fixes after the pilot (docs/MEASURE_FIX_PLAN.md); stage B only, no re-extraction
+  scale_fallback: true                        # F1: median background depth ratio when background RANSAC fails
+  scale_mad_max: 0.05                         # F1: reject the ratio when log ratios spread more (background moved)
+  scale_min_pts: 30
+  static_flow_px: 0.5                         # F1: still camera -> compare the same pixels (no flow needed)
+  common_mode_dev: 0.10                       # F1: all rigid objects change linear size by > ~10% together ...
+  common_mode_spread: 0.05                    #     ... within this log spread -> camera / depth error, Unknown
+  common_mode_min_objs: 2
+  edge_exclude_px: 1                          # F3: mask touching the frame border -> size / level Unknown
+  container_merge_iou: 0.6                    # F2: tracks of one container (bowl/container, glass/jar) merged
+  liquid_contain_min: 0.5                     # F2: liquid in a container if >= 50% of it lies in the container box
+  container_height_min_ratio: 0.85            # F4: container shorter than this x its usual height -> hidden top
 
 interaction:
   pour_min_stream_s: 0.3      # stream connecting source and sink (plan §4.2)
@@ -69,9 +81,13 @@ interaction:
   gap_s: 0.2                  # bridge evidence dropouts up to this length
   tilt_min_deg: 20            # source container tilt for pouring
   flow_only_c: 0.4            # confidence cap when the stream is seen only in optical flow (keeps V6 Unknown)
+  touch_frac: 0.01            # F5: touch dilation = max(3 px, 1% of the mask diagonal)
+  tilt_unknown_c: 0.5         # F5: source tilt unknown (round mask) -> pour kept as weak evidence only
   wipe_depth_rel: 0.05        # |z_tool - z_liquid| / z_liquid
   tool_motion_min: 0.05       # frame diagonals per second
   v6_min_cause_s: 2.0
+  v6_window_s: 0.5            # F4: V6 compares median level in [t_s-w, t_s] and [t_e, t_e+w] ...
+  v6_search_s: 1.0            #     ... widened up to this when the container is hidden at the ends
 
 engine:
   windows: {short: 0.5, long: 1.5}            # W_s, W_g in seconds

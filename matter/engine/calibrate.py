@@ -13,7 +13,7 @@ over train+val CN is available in scripts/06_calibrate.py (--crossfit).
 from __future__ import annotations
 from collections import defaultdict
 import numpy as np
-from .core import (Thresholds, windows, norm_delta, theil_sen, admissible, duration_bin, v6_spec, RELATIVE,
+from .core import (Thresholds, windows, norm_delta, rel_delta, theil_sen, admissible, duration_bin, v6_spec, RELATIVE,
                    EXEMPT, _src)
 from .series import ObjSeries
 
@@ -99,7 +99,7 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
             D = r.t_e - r.t_s
             if D <= 0:
                 continue
-            d = norm_delta(s, r.t_s, r.t_e, D, None, proxy)
+            d = rel_delta(s, r, cfg, proxy)
             if np.isfinite(d) and (r.sign == 0 or np.sign(d) == np.sign(r.sign)):
                 A_kappa.add((m, proxy, r.kind), abs(d) / D, sc)
             if r.kind == "pour" and r.sign != 0 and D >= v6min and np.isfinite(d):
@@ -156,7 +156,7 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
             if spec is None:
                 continue
             (l, u), b = spec
-            d = r.sign * norm_delta(s, r.t_s, r.t_e, r.t_e - r.t_s, None, proxy)
+            d = r.sign * rel_delta(s, r, cfg, proxy)
             if np.isfinite(d):
                 nulls[(m, proxy, "V6", b, "sink" if r.sign > 0 else "source")].append(max(l - d, 0.0))
     th.null = {k: np.sort(np.asarray(v)) for k, v in nulls.items()}

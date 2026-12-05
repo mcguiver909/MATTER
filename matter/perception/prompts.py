@@ -30,6 +30,10 @@ STREAM_PROMPT = "stream of liquid"
 CONTAINERS = {"cup", "mug", "glass", "bowl", "pan", "pot", "bottle", "can", "jar", "kettle", "container", "funnel",
               "pitcher", "teapot", "measuring cup", "vase", "basin", "sink", "bucket", "tray"}
 TAPS = {"faucet", "tap", "dripper", "spout"}
+# collective / vague nouns: one SAM track would cover several objects (pilot: 'collection' of steel balls) or
+# split one object into many pieces ('item', 'pair'), so they are not audited as single objects (fix F6)
+GENERIC = {"collection", "pair", "item", "items", "set", "group", "thing", "things", "object", "objects", "stuff",
+           "bunch", "piece", "pieces", "array", "series", "variety", "assortment", "number", "lot"}
 NOUN2MAT = {n: m for m, ns in LEXICON.items() for n in ns}
 _WORD = {n: re.compile(r"\b" + re.escape(n) + r"(e?s)?\b", re.I) for n in NOUN2MAT}
 
@@ -47,7 +51,7 @@ def other_nouns(caption: str, known: list[str], max_n: int = 2) -> list[str]:
     out = []
     for ch in nlp(caption or "").noun_chunks:
         head = ch.root.lemma_.lower()
-        if head in skip or head in NOUN2MAT or any(head in k for k in known) or head in out:
+        if head in skip or head in GENERIC or head in NOUN2MAT or any(head in k for k in known) or head in out:
             continue
         out.append(head)
     return out[:max_n]

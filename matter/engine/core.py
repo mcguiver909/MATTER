@@ -87,6 +87,38 @@ def norm_delta(s: ObjSeries, a: float, b: float, W: float, slope_thr=None, proxy
     return d
 
 
+def rel_delta(s: ObjSeries, rel, cfg: dict, proxy: str | None = None) -> float:
+    """Change of an object over a relation interval [t_s, t_e).
+
+    Level proxy and a pour (fix F4): the container is often hidden by the pouring vessel or a hand *during*
+    the pour, so the nearest single sample at t_s or t_e is frequently Unknown. Use the median of the measured
+    levels in [t_s − w, t_s] and [t_e, t_e + w], widening up to `v6_search_s` when a side has no measured
+    sample; still none -> NaN (Unknown). Other proxies / kinds: `norm_delta` as before."""
+    proxy = proxy or s.proxy
+    D = rel.t_e - rel.t_s
+    if proxy != "level" or rel.kind != "pour":
+        return norm_delta(s, rel.t_s, rel.t_e, D, None, proxy)
+    I = cfg.get("interaction", {})
+    w, wmax = float(I.get("v6_window_s", 0.5)), float(I.get("v6_search_s", 1.0))
+    src = _src(s, proxy)
+    ok = np.isfinite(src)
+
+    def side(lo_fn):
+        r = w
+        while True:
+            a, b = lo_fn(r)
+            sel = ok & (s.t >= a - 1e-9) & (s.t <= b + 1e-9)
+            if sel.any():
+                return float(np.median(src[sel]))
+            if r >= wmax:
+                return np.nan
+            r = min(wmax, r + w)
+
+    before = side(lambda r: (rel.t_s - r, rel.t_s))
+    after = side(lambda r: (rel.t_e, rel.t_e + r))
+    return after - before if np.isfinite(before) and np.isfinite(after) else np.nan
+
+
 def windows(s: ObjSeries, W: float, step: float | None = None):
     step = step or W
     if len(s.t) == 0:
@@ -404,7 +436,7 @@ def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=T
             if spec is None:
                 continue
             (l, u), dbin = spec
-            d = rel.sign * norm_delta(s, rel.t_s, rel.t_e, rel.t_e - rel.t_s, slope_thr, proxy)
+            d = rel.sign * rel_delta(s, rel, cfg, proxy)
             r = residual(d, (l, u))
             if np.isfinite(r) and r > 0 and d < l:
                 theta = th.theta.get((m, proxy, Wg))
