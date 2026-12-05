@@ -8,6 +8,8 @@ per-video perception outputs (work/series) are shared.
 from __future__ import annotations
 import argparse
 import hashlib
+import time
+import os
 import json
 import sys
 from pathlib import Path
@@ -117,11 +119,23 @@ def freeze_check(cfg, allow_change: bool = False, note: str = ""):
     f = work_dir(cfg) / "frozen_config.yaml"
     log = work_dir(cfg) / "freeze_log.jsonl"
     if not f.exists():
-        f.write_text(yaml.safe_dump(dict(hash=h, settings=snap), allow_unicode=True))
-        with open(log, "a") as fh:
-            fh.write(json.dumps(dict(event="freeze", hash=h, note=note)) + "\n")
-        return h
-    old = yaml.safe_load(f.read_text())
+        # several shards start at once: write to a temp file and rename (atomic), so no shard reads a half file
+        tmp = f.with_suffix(f".tmp{os.getpid()}")
+        tmp.write_text(yaml.safe_dump(dict(hash=h, settings=snap), allow_unicode=True))
+        try:
+            os.link(tmp, f)                      # fails if another shard created it first
+            with open(log, "a") as fh:
+                fh.write(json.dumps(dict(event="freeze", hash=h, note=note)) + "\n")
+            tmp.unlink(missing_ok=True)
+            return h
+        except FileExistsError:
+            tmp.unlink(missing_ok=True)
+    old = None
+    for _ in range(50):                          # another shard may still be writing (old non-atomic writers)
+        old = yaml.safe_load(f.read_text())
+        if isinstance(old, dict) and "hash" in old:
+            break
+        time.sleep(0.2)
     if old["hash"] != h:
         if not allow_change:
             sys.exit(f"extraction settings differ from the frozen ones ({old['hash']} -> {h}). "
