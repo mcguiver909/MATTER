@@ -18,7 +18,7 @@ from __future__ import annotations
 import numpy as np
 
 from .engine.series import ObjSeries
-from .engine.core import Event
+from .engine.core import Event, trusted as _trusted_events
 
 CAUSES = ("tracking", "depth_scale", "level_measurement", "interaction", "candidate_violation")
 
@@ -118,5 +118,5 @@ def rigid_q_error(objs: list[ObjSeries]) -> float:
 
 
 def trusted(events, tau_c, patterns=None, t0=None, t1=None):
-    return [e for e in events if e.C >= tau_c and np.isfinite(e.Z) and (patterns is None or e.pattern in patterns)
+    return [e for e in _trusted_events(events, tau_c) if (patterns is None or e.pattern in patterns)
             and (t0 is None or (e.t < t1 and e.t_confirm > t0))]

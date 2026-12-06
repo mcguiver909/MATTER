@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 from _common import parser, setup, videos, load_all_series, wd, EVAL_SUBSETS
 from matter.diagnostics import event_evidence, auto_attribution
+from matter.engine.core import trusted
 
 p = parser(__doc__)
 p.add_argument("--split", default="val")
@@ -33,8 +34,8 @@ for _, r in V.iterrows():
     s = rf.score.get(r.video_id, np.nan)
     outcome = "unknown" if not np.isfinite(s) else ("TP" if r.subset == "P" and s >= tau_v else "FN" if r.subset == "P"
                                                      else "FP" if s >= tau_v else "TN")
-    for e in ev["events"]["R-full"].get(r.video_id, []):
-        if e.C < tau_c or e.obj not in objs:
+    for e in trusted(ev["events"]["R-full"].get(r.video_id, []), tau_c):
+        if e.obj not in objs:
             continue
         x = event_evidence(e, objs[e.obj], d["stats"])
         x.update(subset=r.subset, outcome=outcome, caption=r.get("caption"), first_guess_cause=auto_attribution(x),

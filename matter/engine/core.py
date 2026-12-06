@@ -214,6 +214,8 @@ class Event:
     C: float
     source: str         # continuous | discrete | q1
     tags: tuple = ()    # e.g. ("reverse",)
+    parts: tuple = ()   # merged event: its original window events (each with parts == ()); see merge / resolve
+    gap: float = 0.0    # merge gap used, so resolve() can re-merge the trusted parts the same way
 
 
 def _conf(s: ObjSeries, a: float, b: float, c_int: float = 1.0, proxy: str | None = None) -> float:
@@ -522,19 +524,46 @@ def duration_bin(D: float) -> str:
 
 def merge(events: list[Event], gap: float) -> list[Event]:
     """Merge same object & pattern events overlapping or closer than `gap`; start time, strongest Z.
-    r, Z and C all come from the window that gives the strongest Z, so τ_C is tested on that window's own
-    confidence (review 2026-12-06: C was max over the merged windows, letting a low-confidence Z pass τ_C)."""
+
+    The merged event keeps its original windows in `parts`. Its own r / Z / C are those of the strongest-Z window
+    and serve display only: anything that applies τ_C must go through `resolve` / `trusted`, which drop the
+    windows with C < τ_C first and re-merge the rest. That equals filtering before merging at every τ_C, so a
+    low-confidence strong window neither lends its Z to a trusted neighbour nor hides it (code review 12/06)."""
     out = []
     for e in sorted(events, key=lambda x: (x.obj, x.pattern, x.t)):
         if out and out[-1].obj == e.obj and out[-1].pattern == e.pattern and e.t - out[-1].t_confirm <= gap:
             prev = out[-1]
-            keep = e if (np.nan_to_num(e.Z, nan=-1) > np.nan_to_num(prev.Z, nan=-1)) else prev
+            parts = (prev.parts or (prev,)) + (e.parts or (e,))
+            keep = max(parts, key=lambda x: np.nan_to_num(x.Z, nan=-1))     # first of equal Z = earliest
             out[-1] = Event(prev.video_id, prev.obj, prev.material, prev.pattern, min(prev.t, e.t),
                             max(prev.t_confirm, e.t_confirm), keep.r, keep.Z, keep.C, keep.source,
-                            tuple(sorted(set(prev.tags) | set(e.tags))))
+                            tuple(sorted(set(prev.tags) | set(e.tags))), parts, gap)
         else:
             out.append(e)
     return out
+
+
+def _is_trusted(e: Event, tau_c: float) -> bool:
+    return e.C >= tau_c and np.isfinite(e.Z)
+
+
+def resolve(events: list[Event], tau_c: float) -> tuple[list[Event], list[Event]]:
+    """(trusted, untrusted) events at τ_C. A merged event is split into its windows; windows with C ≥ τ_C and a
+    finite Z are re-merged among themselves (same gap), the rest likewise, so the result does not depend on the
+    order of filtering and merging."""
+    tr, un = [], []
+    for e in events:
+        if not e.parts:
+            (tr if _is_trusted(e, tau_c) else un).append(e)
+            continue
+        tr += merge([p for p in e.parts if _is_trusted(p, tau_c)], e.gap)
+        un += merge([p for p in e.parts if not _is_trusted(p, tau_c)], e.gap)
+    return tr, un
+
+
+def trusted(events: list[Event], tau_c: float) -> list[Event]:
+    """Events usable at τ_C (see resolve). Every consumer that thresholds C uses this."""
+    return resolve(events, tau_c)[0]
 
 
 def _flat(x):
@@ -553,7 +582,7 @@ def video_score(events: list[Event], check_conf, tau_c: float, mode: str = "max"
                n_obj_trusted=sum(1 for o in per_obj if any(c >= tau_c for c in o)))
     if not trusted_windows:
         return np.nan, cov
-    ev = sorted([e.Z for e in events if e.C >= tau_c and np.isfinite(e.Z)], reverse=True)
+    ev = sorted([e.Z for e in trusted(events, tau_c)], reverse=True)
     if not ev:
         return 0.0, cov
     if mode == "top3":

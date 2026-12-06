@@ -9,7 +9,7 @@ import pandas as pd
 from _common import parser, setup, videos, load_all_series, wd, work_dir, ROOT
 from matter.pipeline import load as load_raw
 from matter.engine.rules import run_objects
-from matter.engine.core import video_score
+from matter.engine.core import video_score, resolve
 from matter.diagnostics import event_evidence, auto_attribution
 
 p = parser(__doc__)
@@ -80,11 +80,12 @@ for stem, vid in ids.items():
             ax.axvspan(r.t_s, r.t_e, color={"pour": "#9ecae1", "wipe": "#c7e9c0", "cut": "#fdd0a2"}[r.kind], alpha=.5, lw=0)
         card["objects"].append(dict(obj=s.obj, material=s.material, proxy=s.proxy,
                                     valid_frac=float(np.isfinite(s.q).mean()) if len(s.t) else 0))
-        for e in [e for e in evs if e.obj == s.obj]:
+        ev_tr, ev_un = resolve([e for e in evs if e.obj == s.obj], tau_c)
+        for e, ok in [(e, True) for e in ev_tr] + [(e, False) for e in ev_un]:
             x = event_evidence(e, s, d["stats"])
-            x.update(first_guess_cause=auto_attribution(x), trusted=bool(e.C >= tau_c))
+            x.update(first_guess_cause=auto_attribution(x), trusted=ok)
             card["events"].append(x)
-            col = "#c00" if e.C >= tau_c else "#999"
+            col = "#c00" if ok else "#999"
             ax.axvline(e.t, color=col, lw=1)
             ax.text(e.t, ax.get_ylim()[1], e.pattern, fontsize=6, va="top", color=col)
     fig.axes[-1].set_xlabel("time (s)", fontsize=7)

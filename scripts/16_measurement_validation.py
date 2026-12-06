@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 from _common import parser, setup, videos, wd, load_all_series
 from matter.perception.prompts import NOUN2MAT, CONTAINERS
+from matter.engine.core import trusted, resolve
 
 p = parser(__doc__)
 p.add_argument("mode", choices=["sample", "score"])
@@ -102,10 +103,13 @@ else:
         tau_c = ev["chosen"]["R-full"]["tau_c"]
         rows = []
         for _, r in O[O.kind.isin(["occluded", "offscreen"])].iterrows():
-            evs = [e for e in ev["events"]["R-full"].get(r.video_id, []) if e.pattern in ("V1", "V2", "V5")
-                   and float(r.t) - 0.5 <= e.t <= r.end + 1.0 and (not r.object or e.obj.startswith(str(r.object)))]
-            rows.append(dict(scratch=r.from_scratch, false_alarm=any(e.C >= tau_c for e in evs),
-                             unknown=bool(evs) and all(e.C < tau_c for e in evs), none=not evs))
+            inwin = lambda e: (e.pattern in ("V1", "V2", "V5") and float(r.t) - 0.5 <= e.t <= r.end + 1.0
+                               and (not r.object or e.obj.startswith(str(r.object))))
+            all_ev = ev["events"]["R-full"].get(r.video_id, [])
+            tr_w, un_w = resolve(all_ev, tau_c)
+            tr_w, un_w = [e for e in tr_w if inwin(e)], [e for e in un_w if inwin(e)]
+            rows.append(dict(scratch=r.from_scratch, false_alarm=bool(tr_w), unknown=bool(un_w) and not tr_w,
+                             none=not (tr_w or un_w)))
         Or = pd.DataFrame(rows)
         for sc, g in Or.groupby("scratch") if len(Or) else []:
             res[f"occlusion_{'scratch' if sc else 'corrected'}"] = dict(intervals=int(len(g)),
@@ -113,8 +117,8 @@ else:
                                                                         unknown_rate=float(g.unknown.mean()),
                                                                         no_event_rate=float(g.none.mean()))
         vanished = O[O.kind == "vanished"]
-        hits = [any(e.pattern == "V1" and abs(e.t - float(r.t)) <= 0.5 and e.C >= tau_c
-                    for e in ev["events"]["R-full"].get(r.video_id, [])) for _, r in vanished.iterrows()]
+        hits = [any(e.pattern == "V1" and abs(e.t - float(r.t)) <= 0.5
+                    for e in trusted(ev["events"]["R-full"].get(r.video_id, []), tau_c)) for _, r in vanished.iterrows()]
         res["true_vanish_recall"] = dict(n=len(hits), recall=float(np.mean(hits)) if hits else None)
     import json
     json.dump(res, open(out_dir / f"measurement_validation_{tag}.json", "w"), indent=2, default=float)

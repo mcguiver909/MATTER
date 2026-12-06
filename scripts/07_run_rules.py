@@ -13,6 +13,7 @@ from _common import parser, setup, videos, load_all_series, wd, EVAL_SUBSETS
 from matter.engine.rules import (run_variant, pvb_video_score, pvb_r09, pvb_r21, pvb_cal_scores, AGN_ALPHA_GRID,
                                  FAMILY, z_tie_rate)
 from matter.eval.metrics import auroc, unknown_as_zero, threshold_at_fpr
+from matter.engine.core import trusted
 
 a, cfg = setup(parser(__doc__))
 V = videos(cfg)
@@ -57,10 +58,10 @@ for name, fams in engines.items():
         tau_v = threshold_at_fpr(unknown_as_zero(cn_val_scores(name, fam, tc) if mode == "max" else
                                                  [res[v]["score"] for v in cnval.video_id]), cfg["engine"]["target_fpr_cn"])
         ev_all = [e for v in V.video_id for e in res[v]["events"]]
-        trusted = [e for e in ev_all if e.C >= tc and np.isfinite(e.Z)]
+        tr_ev = trusted(ev_all, tc)
         chosen[label] = dict(family=fam, tau_c=tc, tau_video=tau_v, val_auroc=auc, z_tie_rate=z_tie_rate(ev_all, TH[fam]),
                              # existence events share one Z per (material, kind) -> many ties in the max-Z score
-                             discrete_share=float(np.mean([e.source == "discrete" for e in trusted])) if trusted else 0.0)
+                             discrete_share=float(np.mean([e.source == "discrete" for e in tr_ev])) if tr_ev else 0.0)
         for v in V.video_id:
             r = res[v]
             rows.append(dict(video_id=v, model=label, score=r["score"], unknown=not np.isfinite(r["score"]),

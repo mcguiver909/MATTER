@@ -364,11 +364,44 @@ def test_receiving_container_gets_no_pour_relation():
     assert not any(r.kind == "pour" for r in names["cup"].rels)
 
 
-def test_merged_event_keeps_confidence_of_its_strongest_window():
-    """Review item 1: Z and C of a merged event come from the same window, so a low-confidence large Z can no
-    longer borrow a neighbour's high C and pass τ_C."""
-    from matter.engine.core import Event, merge
-    a = Event("v", "cup#0", "rigid", "V1", 1.0, 1.5, 0.3, 3.0, 0.2, "continuous")   # strong Z, poor confidence
-    b = Event("v", "cup#0", "rigid", "V1", 1.2, 1.7, 0.1, 1.0, 0.9, "continuous")   # weak Z, good confidence
-    (e,) = merge([a, b], gap=0.5)
-    assert e.Z == 3.0 and e.C == 0.2 and e.t == 1.0 and e.t_confirm == 1.7
+def test_tau_c_is_applied_to_windows_before_merging():
+    """Code review (12/06, re-check): window a (Z 3.0, C 0.2) and b (Z 1.0, C 0.9) of one object merge.
+    At τ_C = 0.3 only b may count: neither 'a borrows b's C' (old max-C) nor 'b is lost with a' (keep.C)."""
+    from matter.engine.core import Event, merge, trusted, resolve, video_score
+    a = Event("v", "cup#0", "rigid", "V1", 1.0, 1.5, 0.3, 3.0, 0.2, "continuous")
+    b = Event("v", "cup#0", "rigid", "V1", 1.2, 1.7, 0.1, 1.0, 0.9, "continuous")
+    (m_,) = merge([a, b], gap=0.5)
+    assert len(m_.parts) == 2 and m_.Z == 3.0                       # display: strongest window
+    (e,) = trusted([m_], 0.3)
+    assert (e.Z, e.C, e.t, e.t_confirm) == (1.0, 0.9, 1.2, 1.7)
+    assert [x.Z for x in trusted([m_], 0.1)] == [3.0]                 # both trusted -> strongest Z
+    assert trusted([m_], 0.95) == [] and len(resolve([m_], 0.95)[1]) == 1
+    assert video_score([m_], [0.2, 0.9], 0.3)[0] == 1.0
+
+
+def test_untrusted_bridge_no_longer_joins_trusted_windows():
+    """b and c are trusted but far apart; only the untrusted a between them made one event. At τ_C they split."""
+    from matter.engine.core import Event, merge, trusted
+    b = Event("v", "cup#0", "rigid", "V2", 0.0, 0.5, 0.1, 1.0, 0.9, "continuous")
+    a = Event("v", "cup#0", "rigid", "V2", 0.6, 1.4, 0.3, 3.0, 0.1, "continuous")
+    c = Event("v", "cup#0", "rigid", "V2", 1.5, 2.0, 0.1, 2.0, 0.8, "continuous")
+    assert len(merge([a, b, c], gap=0.25)) == 1
+    assert [(x.t, x.Z) for x in trusted(merge([a, b, c], gap=0.25), 0.5)] == [(0.0, 1.0), (1.5, 2.0)]
+
+
+def test_resolve_equals_filter_then_merge_at_every_tau():
+    """Property: trusted(merge(E), τ) == merge(E filtered at τ) for random overlapping windows and many τ."""
+    from matter.engine.core import Event, merge, trusted
+    rng = np.random.default_rng(0)
+    key = lambda L: sorted((x.obj, x.pattern, round(x.t, 6), round(x.t_confirm, 6), x.Z, x.C) for x in L)
+    for trial in range(200):
+        E = []
+        for k in range(int(rng.integers(1, 12))):
+            t = float(rng.uniform(0, 5))
+            Z = float(rng.choice([rng.uniform(0, 3), np.nan], p=[0.9, 0.1]))
+            E.append(Event("v", f"o#{rng.integers(2)}", "rigid", ["V1", "V2"][rng.integers(2)], t,
+                           t + float(rng.uniform(0.1, 0.8)), 0.1, Z, float(rng.uniform(0, 1)), "continuous"))
+        M = merge(E, 0.25)
+        for tau in (0.0, 0.2, 0.5, 0.8, 1.0):
+            ok = [x for x in E if x.C >= tau and np.isfinite(x.Z)]
+            assert key(trusted(M, tau)) == key(merge(ok, 0.25)), (trial, tau)

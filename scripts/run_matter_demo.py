@@ -5,7 +5,7 @@ import json
 import pickle
 from _common import parser, setup, wd
 from matter.pipeline import Models, perceive, measure
-from matter.engine.core import video_score
+from matter.engine.core import video_score, resolve
 from matter.engine.rules import run_objects
 from matter.diagnostics import event_evidence, auto_attribution
 
@@ -28,9 +28,10 @@ evs, conf, chk, _, exempt = run_objects(out["objs"], th, cfg, "R-full")
 score, cov = video_score(evs, conf, tau_c)
 objs = {o.obj: o for o in out["objs"]}
 events = []
-for e in evs:
+ev_tr, ev_un = resolve(evs, tau_c)                 # merged windows split at τ_C (code review 12/06)
+for e, ok in [(e, True) for e in ev_tr] + [(e, False) for e in ev_un]:
     d = event_evidence(e, objs[e.obj], out["stats"])
-    d.update(first_guess_cause=auto_attribution(d), trusted=bool(e.C >= tau_c))
+    d.update(first_guess_cause=auto_attribution(d), trusted=ok)
     events.append(d)
 verdict = "unknown" if score != score else ("violation" if any(e["trusted"] for e in events) else "consistent")
 print(json.dumps(dict(verdict=verdict, score=score, tau_c=tau_c, coverage=cov, exempt_objects=exempt,

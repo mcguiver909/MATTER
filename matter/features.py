@@ -22,7 +22,7 @@ proxy (relative for size / area, absolute for level).
 """
 from __future__ import annotations
 import numpy as np
-from .engine.core import PATTERNS, norm_delta, windows
+from .engine.core import PATTERNS, norm_delta, windows, trusted
 
 MATS = ("rigid", "liquid", "deformable")
 MAT_GROUP = {"liquid_surface": "liquid"}
@@ -85,7 +85,7 @@ def context_block(objs, duration: float) -> np.ndarray:
 
 def matter_features(objs, events, check_conf, checkable_patterns: set, duration: float,
                     extract_stats: dict, tau_c: float) -> np.ndarray:
-    ev = [e for e in events if e.C >= tau_c and np.isfinite(e.Z)]
+    ev = trusted(events, tau_c)
     cnt = np.zeros((6, 3), np.float32)
     for e in ev:
         if _grp(e.material) in MATS:

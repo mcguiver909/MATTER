@@ -320,7 +320,7 @@ def _assign_container(liq_track, containers, contain_min=0.5):
 | 받는 용기(강체)에 붙던 `pour +1` 관계 | `pipeline.measure` | 삭제. 붓는 동안 용기 크기 검사가 Unknown이 되던 비대칭 해소 | 필요 |
 | 닦기 관계마다 `@unswept` 중복 추가 | `pipeline.measure` | 액체 하나당 닦인 영역의 합집합으로 한 번만 | 필요 |
 | 붓기 관계 부착이 `info` 조건 안 | `pipeline.measure` | 조건 밖으로 (현재 결과 동일) | — |
-| 사건 병합 시 C = max | `engine/core.py merge` | Z를 고른 창의 C 사용 (τ_C가 그 창 기준으로 적용) | 아니요 (07부터) |
+| 사건 병합 시 C = max | `engine/core.py merge`, `resolve`, `trusted` | 병합 사건이 원래 창들(`parts`)을 보존하고, τ_C를 쓰는 모든 곳(점수·특징·평가·진단·카드)이 `trusted()`로 C < τ_C인 창을 먼저 버린 뒤 다시 병합. 어떤 τ_C에서도 "거른 뒤 병합"과 같음(무작위 검사 테스트). 첫 수정(`keep.C`)은 신뢰할 수 있는 약한 창까지 버리는 반대 문제가 있어 재검수에서 교체 | 아니요 (07부터) |
 | 물질·패턴별 재현율 라벨 | `11_evaluate.py` | LLM 라벨 열이 있으면 사용 | 아니요 |
 | HN 600개 상한 | `11_evaluate.py` | 보조 지표 `AUROC_wHN`, `AP_wHN` (test HN에 (HN+HN_rest)/HN 가중) | 아니요 |
 | E5 정밀도 범위 | `11_evaluate.py` | test CN·HN 영상의 오탐(영상당 사건 수, 오탐 영상 비율) 별도 보고 | 아니요 |

@@ -20,7 +20,7 @@ import pickle
 import numpy as np
 import pandas as pd
 from _common import parser, setup, videos, wd, load_all_series, EVAL_SUBSETS
-from matter.engine.core import video_score
+from matter.engine.core import video_score, trusted
 from matter.eval.metrics import (auroc, ap, operating_point, tpr_at_fpr_curve, unknown_as_zero, threshold_at_fpr,
                                  scene_bootstrap, match_events)
 
@@ -200,14 +200,14 @@ if a.gt_events:
                                           if "complete" in gt else []):
         vids = set(g.video_id)
         pred = [dict(video_id=e.video_id, t=e.t, pattern=e.pattern, material=e.material, obj_cat=e.obj.split("#")[0])
-                for v in vids for e in pred_ev.get(v, []) if e.C >= tau_c and np.isfinite(e.Z)]
+                for v in vids for e in trusted(pred_ev.get(v, []), tau_c)]
         e5[name] = {lvl: match_events(g.to_dict("records"), pred, cfg["eval"]["match_tolerance_s"], lvl)
                     for lvl in ("time", "time+pattern", "time+object")}
     # precision above counts predictions only in videos with a recorded event; false alarms elsewhere are
     # reported separately: trusted events per test CN / HN video and the share of those videos with any
     for sub in ("CN", "HN"):
         ids = V[(V.split == "test") & (V.subset == sub)].video_id
-        n_ev = [sum(1 for e in pred_ev.get(v, []) if e.C >= tau_c and np.isfinite(e.Z)) for v in ids]
+        n_ev = [len(trusted(pred_ev.get(v, []), tau_c)) for v in ids]
         e5[f"false_alarms_{sub}"] = dict(n_videos=len(n_ev), events_per_video=float(np.mean(n_ev)) if n_ev else np.nan,
                                          video_rate=float(np.mean([n > 0 for n in n_ev])) if n_ev else np.nan)
     out["events"] = e5

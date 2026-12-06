@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 from _common import parser, setup, videos, load_all_series, wd, EVAL_SUBSETS
+from matter.engine.core import trusted
 
 p = parser(__doc__)
 p.add_argument("--split", default="test")
@@ -38,7 +39,7 @@ for r in V.itertuples():
     objs = data[r.video_id]["objs"]
     mats = {GROUP.get(o.material, o.material) for o in objs}
     s = full.score.get(r.video_id, np.nan)
-    evs = [e for e in ev["events"]["R-full"].get(r.video_id, []) if e.C >= tau_c and np.isfinite(e.Z)]
+    evs = trusted(ev["events"]["R-full"].get(r.video_id, []), tau_c)
     for m in ("rigid", "liquid", "deformable"):
         if m not in mats or not np.isfinite(s):
             continue
