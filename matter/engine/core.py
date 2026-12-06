@@ -521,14 +521,16 @@ def duration_bin(D: float) -> str:
 
 
 def merge(events: list[Event], gap: float) -> list[Event]:
-    """Merge same object & pattern events overlapping or closer than `gap`; start time, strongest Z."""
+    """Merge same object & pattern events overlapping or closer than `gap`; start time, strongest Z.
+    r, Z and C all come from the window that gives the strongest Z, so τ_C is tested on that window's own
+    confidence (review 2026-12-06: C was max over the merged windows, letting a low-confidence Z pass τ_C)."""
     out = []
     for e in sorted(events, key=lambda x: (x.obj, x.pattern, x.t)):
         if out and out[-1].obj == e.obj and out[-1].pattern == e.pattern and e.t - out[-1].t_confirm <= gap:
             prev = out[-1]
             keep = e if (np.nan_to_num(e.Z, nan=-1) > np.nan_to_num(prev.Z, nan=-1)) else prev
             out[-1] = Event(prev.video_id, prev.obj, prev.material, prev.pattern, min(prev.t, e.t),
-                            max(prev.t_confirm, e.t_confirm), keep.r, keep.Z, max(prev.C, e.C), keep.source,
+                            max(prev.t_confirm, e.t_confirm), keep.r, keep.Z, keep.C, keep.source,
                             tuple(sorted(set(prev.tags) | set(e.tags))))
         else:
             out.append(e)

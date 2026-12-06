@@ -308,3 +308,23 @@ def _assign_container(liq_track, containers, contain_min=0.5):
 - TAO-Amodal: https://arxiv.org/abs/2312.12433
 - S-AModal: https://arxiv.org/abs/2409.14095 · pix2gestalt: https://gestalt.cs.columbia.edu/
 - LabPics / TransProteus / LabLiquidVision / Mottaghi / Schenck & Fox / PouringNet: 선행연구 조사 문서의 "액체 수위·양 추정"과 "용기·액체 분할과 3D 형상" 표 링크 참고
+
+---
+
+## 코드 검수 반영 (12/06, @자연 검수, 측정 고정 직후)
+
+측정 코드 고정(cbfe8ed) 뒤 검수에서 나온 버그 수정. 고정 원칙("test 전, 기록을 남기는 버그 수정만")에 따른다.
+
+| 항목 | 위치 | 수정 | 재측정 |
+|---|---|---|---|
+| 받는 용기(강체)에 붙던 `pour +1` 관계 | `pipeline.measure` | 삭제. 붓는 동안 용기 크기 검사가 Unknown이 되던 비대칭 해소 | 필요 |
+| 닦기 관계마다 `@unswept` 중복 추가 | `pipeline.measure` | 액체 하나당 닦인 영역의 합집합으로 한 번만 | 필요 |
+| 붓기 관계 부착이 `info` 조건 안 | `pipeline.measure` | 조건 밖으로 (현재 결과 동일) | — |
+| 사건 병합 시 C = max | `engine/core.py merge` | Z를 고른 창의 C 사용 (τ_C가 그 창 기준으로 적용) | 아니요 (07부터) |
+| 물질·패턴별 재현율 라벨 | `11_evaluate.py` | LLM 라벨 열이 있으면 사용 | 아니요 |
+| HN 600개 상한 | `11_evaluate.py` | 보조 지표 `AUROC_wHN`, `AP_wHN` (test HN에 (HN+HN_rest)/HN 가중) | 아니요 |
+| E5 정밀도 범위 | `11_evaluate.py` | test CN·HN 영상의 오탐(영상당 사건 수, 오탐 영상 비율) 별도 보고 | 아니요 |
+| 존재 사건 Z 동점 | `07_run_rules.py` | `discrete_share` (신뢰 사건 중 존재 사건 비율) 기록 | 아니요 |
+| transformers 버전 | `requirements.txt` | 서버 버전 `==5.23.0` 고정 | — |
+
+고치지 않은 것: 프롬프트 중복 제거의 부분 문자열 문제(teapot→tea 등)는 추출이 끝나 SAM 재실행 없이는 바꿀 수 없어 보고서 한계로 둔다. 보정(겹치지 않는 창)과 판정(겹치는 창)의 조건 차이는 θ를 보수적으로 만드는 방향이라 유지하고, α는 "보정 창 기준"으로 적는다.

@@ -9,7 +9,9 @@ Uncertainty: source-scene bootstrap 95% CIs; paired differences read as supports
 learned models: per-seed metric, then mean ± sd over seeds.
 Coverage: video / object / time coverage overall and for P, HN, CN separately; exempt (out of scope) vs checked.
 Coverage–performance curve over τ_C for R-full. Shortcut check: logistic regression on duration and FPS.
-Recall per material and per pattern (auxiliary). Pour relations: 'sink only' vs 'source+sink' checkable.
+Recall per material and per pattern (auxiliary; LLM labels when present). Pour relations: 'sink only' vs
+'source+sink' checkable. HN-reweighted E3/E4 (supplementary): HN test videos weighted by (HN + HN_rest) / HN in the
+test split, i.e. the original HN:CN ratio before the data.subset_max cap.
 E5 (optional): --gt-events CSV (video_id, t, pattern, obj_cat[, complete]) from 17_build_gt_events.py
 -> time / time+pattern / time+object-category levels, on recorded events and on the complete-annotation subset.
 """
@@ -27,8 +29,11 @@ p.add_argument("--gt-events", default=None)
 p.add_argument("--no-bootstrap", action="store_true")
 a, cfg = setup(p)
 R = wd(cfg, "results")
-V = videos(cfg)
-V = V[V.subset.isin(EVAL_SUBSETS)]
+V_all = videos(cfg)
+V = V_all[V_all.subset.isin(EVAL_SUBSETS)]
+# HN reweighting (supplementary): the HN cap keeps ~600 of ~5,400; weight test HN back to the original count
+_te = V_all[V_all.split == "test"].subset
+W_HN = float(((_te == "HN") | (_te == "HN_rest")).sum() / max((_te == "HN").sum(), 1))
 meta = V.set_index("video_id")
 rules = pd.read_pickle(R / "rule_scores.pkl")
 settings = pickle.load(open(R / "rule_events.pkl", "rb"))
@@ -62,8 +67,17 @@ def fusion_scores(task_model, model, ids, split="test"):
 
 
 def metrics(y, s, sub, thr):
-    return dict(AUROC=auroc(y, s), AP=ap(y, s), TPR_at_FPR10=tpr_at_fpr_curve(y, s),
-                **{k: v for k, v in operating_point(y, s, sub, thr).items() if k != "threshold"})
+    out = dict(AUROC=auroc(y, s), AP=ap(y, s), TPR_at_FPR10=tpr_at_fpr_curve(y, s),
+               **{k: v for k, v in operating_point(y, s, sub, thr).items() if k != "threshold"})
+    if (sub == "HN").any() and W_HN != 1.0:            # supplementary: original HN:CN ratio
+        from sklearn.metrics import roc_auc_score, average_precision_score
+        w = np.where(sub == "HN", W_HN, 1.0)
+        s_ = np.asarray(s, float)
+        ok = np.isfinite(s_)
+        if len(np.unique(y[ok])) == 2:
+            out["AUROC_wHN"] = float(roc_auc_score(y[ok], s_[ok], sample_weight=w[ok]))
+            out["AP_wHN"] = float(average_precision_score(y[ok], s_[ok], sample_weight=w[ok]))
+    return out
 
 
 report, paired, ci_tab = {}, {}, {}
@@ -157,7 +171,8 @@ thr = settings["chosen"]["R-full"]["tau_video"]
 rf = rules[(rules.model == "R-full")].set_index("video_id")
 Ptest = V[(V.split == "test") & (V.subset == "P")]
 rec = []
-for col, name in (("materials_rule", "material"), ("patterns_rule", "pattern")):
+for name in ("material", "pattern"):
+    col = f"{name}s_llm" if f"{name}s_llm" in Ptest else f"{name}s_rule"   # final labels are the LLM ones when run
     if col not in Ptest:
         continue
     vals = sorted({x for s in Ptest[col].fillna("") for x in s.split("|") if x})
@@ -172,7 +187,7 @@ pours = pd.DataFrame([dict(video_id=v, subset=meta.loc[v, "subset"], **r) for v 
 pour_tab = pours.groupby(["checkable", "subset"]).size().unstack(fill_value=0).to_dict() if len(pours) else {}
 
 out = dict(video=report, paired=paired, coverage=coverage.to_dict("records"), coverage_curve=curve,
-           shortcut=shortcut, recall=rec, pour_checkable=pour_tab, rule_settings=settings["chosen"])
+           shortcut=shortcut, recall=rec, pour_checkable=pour_tab, rule_settings=settings["chosen"], W_HN=W_HN)
 if "E1/full" in report and "E2/full" in report and "M0" in report["E1/full"]["models"]:
     out["H1_M0_E1_minus_E2"] = report["E1/full"]["models"]["M0"]["AUROC"] - report["E2/full"]["models"]["M0"]["AUROC"]
 
@@ -188,6 +203,13 @@ if a.gt_events:
                 for v in vids for e in pred_ev.get(v, []) if e.C >= tau_c and np.isfinite(e.Z)]
         e5[name] = {lvl: match_events(g.to_dict("records"), pred, cfg["eval"]["match_tolerance_s"], lvl)
                     for lvl in ("time", "time+pattern", "time+object")}
+    # precision above counts predictions only in videos with a recorded event; false alarms elsewhere are
+    # reported separately: trusted events per test CN / HN video and the share of those videos with any
+    for sub in ("CN", "HN"):
+        ids = V[(V.split == "test") & (V.subset == sub)].video_id
+        n_ev = [sum(1 for e in pred_ev.get(v, []) if e.C >= tau_c and np.isfinite(e.Z)) for v in ids]
+        e5[f"false_alarms_{sub}"] = dict(n_videos=len(n_ev), events_per_video=float(np.mean(n_ev)) if n_ev else np.nan,
+                                         video_rate=float(np.mean([n > 0 for n in n_ev])) if n_ev else np.nan)
     out["events"] = e5
 
 json.dump(out, open(R / "test_report.json", "w"), indent=2, default=float)
@@ -199,3 +221,4 @@ for k, d in paired.items():
     print(f"  {k}: {d['est']:+.3f} [{d['lo']:+.3f}, {d['hi']:+.3f}] {d['reading']}")
 print("\ncoverage:\n", coverage.round(3).to_string())
 print("\nshortcut (duration+FPS):", shortcut)
+print(f"HN weight for *_wHN columns (supplementary): {W_HN:.2f}")

@@ -696,23 +696,24 @@ def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, co
                            tilt_unknown_c=float(I.get("tilt_unknown_c", 0.5)))
     if info is not None:
         info["pour_miss"] = _pour_miss_reason(row, rels, containers, stream, contents)
-        for r in rels:
-            src_liq = [k for k, c in holder.items() if r.src is not None and c == r.src]
-            dst_liq = [k for k, c in holder.items() if c == r.dst]
-            src_ok = any(np.isfinite(obj_of[k].q[(obj_of[k].t >= r.t_s) & (obj_of[k].t <= r.t_e)]).mean() > 0.5
-                         for k in src_liq) if src_liq else False
-            log.append(dict(kind="pour", src=None if r.src is None else tracks[r.src]["prompt"],
-                            dst=tracks[r.dst]["prompt"], t_s=r.t_s, t_e=r.t_e, c=r.c, evidence=r.evidence,
-                            checkable="source+sink" if src_ok else "sink only"))
-            for k in dst_liq:
-                obj_of[k].rels.append(Rel("pour", +1, r.t_s, r.t_e, r.c))
-            for k in src_liq:
-                obj_of[k].rels.append(Rel("pour", -1, r.t_s, r.t_e, r.c))
-            if r.dst in obj_of:
-                obj_of[r.dst].rels.append(Rel("pour", +1, r.t_s, r.t_e, r.c))
+    for r in rels:                                   # attach pour relations whether or not info is collected
+        src_liq = [k for k, c in holder.items() if r.src is not None and c == r.src]
+        dst_liq = [k for k, c in holder.items() if c == r.dst]
+        src_ok = any(np.isfinite(obj_of[k].q[(obj_of[k].t >= r.t_s) & (obj_of[k].t <= r.t_e)]).mean() > 0.5
+                     for k in src_liq) if src_liq else False
+        log.append(dict(kind="pour", src=None if r.src is None else tracks[r.src]["prompt"],
+                        dst=tracks[r.dst]["prompt"], t_s=r.t_s, t_e=r.t_e, c=r.c, evidence=r.evidence,
+                        checkable="source+sink" if src_ok else "sink only"))
+        for k in dst_liq:
+            obj_of[k].rels.append(Rel("pour", +1, r.t_s, r.t_e, r.c))
+        for k in src_liq:
+            obj_of[k].rels.append(Rel("pour", -1, r.t_s, r.t_e, r.c))
+        # the receiving container itself (rigid size series) gets no pour relation: its size must not change
+        # while liquid is poured in (review 2026-12-06, bug 1; it made the container Unknown during pours)
 
     # wipe: tool on a liquid; c = min(tool mask score, contact-frame fraction); spatial coupling for surface
     # liquid: the wiped (swept) part gets the relation, the unswept remainder is a separate series without it
+    swept_of = {}                                    # liquid track -> union of regions swept by any tool
     for tool in ("sponge", "cloth", "rag", "towel", "hand"):
         for s in by_prompt.get(tool, []):
             for k in list(liquids):
@@ -726,16 +727,15 @@ def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, co
                     o = obj_of[k]
                     log.append(dict(kind="wipe", src=tool, dst=tracks[k]["prompt"], t_s=r.t_s, t_e=r.t_e, c=c))
                     if o.material == "liquid_surface":
-                        swept = None
                         for t in range(a, min(b + 1, T)):
                             m = tracks[s]["masks"].get(t)
                             if m is not None:
-                                swept = m.copy() if swept is None else (swept | m)
-                        if swept is not None:
-                            rest = _split_surface(o, tracks[k], swept, P, fps)
-                            if rest is not None:
-                                objs.append(rest)
+                                swept_of[k] = m.copy() if swept_of.get(k) is None else (swept_of[k] | m)
                     o.rels.append(Rel("wipe", -1, r.t_s, r.t_e, c))
+    for k, swept in swept_of.items():                # one unswept remainder per liquid (review bug 5: was one per wipe)
+        rest = _split_surface(obj_of[k], tracks[k], swept, P, fps)
+        if rest is not None:
+            objs.append(rest)
 
     # cut: knife through a rigid / deformable object; c = min(knife mask score, passing-frame fraction)
     for s in by_prompt.get("knife", []):

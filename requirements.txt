@@ -5,7 +5,7 @@ scipy>=1.11
 scikit-learn>=1.4
 opencv-python-headless>=4.9
 pyyaml>=6
-transformers>=4.46
+transformers==5.23.0                # version on the GPU server (videomae.add_drop_path expects layers returning tensors)
 huggingface_hub>=0.26
 matplotlib>=3.8
 tqdm

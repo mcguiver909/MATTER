@@ -350,3 +350,25 @@ def test_both_way_relations_widen_admissible_change():
     l, u = admissible(th, s, 0.0, 1.0, True, "level")
     assert l < -0.05 and u > 0.05                                      # gradual change either way
     assert admissible(th, s, 0.0, 1.0, False, "level") == (-0.05, 0.05)
+
+
+# ------------------------------------------------------------------ code review fixes (2026-12-06, @자연)
+def test_receiving_container_gets_no_pour_relation():
+    """Review bug 1: the cup's own size series used to get 'pour +1' (Unknown during the pour); only its liquid
+    does now; the source kettle's liquid keeps -1 and the kettle itself gets none (symmetric)."""
+    from test_pipeline_smoke import fake_P as smoke_P
+    out = measure(dict(video_id="rev1", caption=ROW["caption"]), smoke_P(True), CFG)
+    names = {o.obj.split("#")[0]: o for o in out["objs"]}
+    assert any(r["kind"] == "pour" for r in out["relations"])
+    assert any(r.kind == "pour" and r.sign == +1 for r in names["water"].rels)
+    assert not any(r.kind == "pour" for r in names["cup"].rels)
+
+
+def test_merged_event_keeps_confidence_of_its_strongest_window():
+    """Review item 1: Z and C of a merged event come from the same window, so a low-confidence large Z can no
+    longer borrow a neighbour's high C and pass τ_C."""
+    from matter.engine.core import Event, merge
+    a = Event("v", "cup#0", "rigid", "V1", 1.0, 1.5, 0.3, 3.0, 0.2, "continuous")   # strong Z, poor confidence
+    b = Event("v", "cup#0", "rigid", "V1", 1.2, 1.7, 0.1, 1.0, 0.9, "continuous")   # weak Z, good confidence
+    (e,) = merge([a, b], gap=0.5)
+    assert e.Z == 3.0 and e.C == 0.2 and e.t == 1.0 and e.t_confirm == 1.7

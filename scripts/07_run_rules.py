@@ -57,7 +57,10 @@ for name, fams in engines.items():
         tau_v = threshold_at_fpr(unknown_as_zero(cn_val_scores(name, fam, tc) if mode == "max" else
                                                  [res[v]["score"] for v in cnval.video_id]), cfg["engine"]["target_fpr_cn"])
         ev_all = [e for v in V.video_id for e in res[v]["events"]]
-        chosen[label] = dict(family=fam, tau_c=tc, tau_video=tau_v, val_auroc=auc, z_tie_rate=z_tie_rate(ev_all, TH[fam]))
+        trusted = [e for e in ev_all if e.C >= tc and np.isfinite(e.Z)]
+        chosen[label] = dict(family=fam, tau_c=tc, tau_video=tau_v, val_auroc=auc, z_tie_rate=z_tie_rate(ev_all, TH[fam]),
+                             # existence events share one Z per (material, kind) -> many ties in the max-Z score
+                             discrete_share=float(np.mean([e.source == "discrete" for e in trusted])) if trusted else 0.0)
         for v in V.video_id:
             r = res[v]
             rows.append(dict(video_id=v, model=label, score=r["score"], unknown=not np.isfinite(r["score"]),
