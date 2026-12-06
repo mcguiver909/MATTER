@@ -29,7 +29,7 @@ from .measure.liquid import fill_level
 from .measure.interaction import detect_pour, detect_wipe, detect_cut
 from .measure.scale import frame_scale_series, common_mode_frames
 from .measure.guards import (touches_border, merge_duplicate_containers, union_masks, assign_container,
-                             mask_aspect, box_fill, LEVEL_REASONS)
+                             mask_aspect, box_fill, border_sides, LEVEL_REASONS)
 from .engine.series import ObjSeries, Disc, Rel
 
 FOODS = {"apple", "orange", "lemon", "potato", "onion", "egg", "tomato", "carrot", "banana", "broccoli",
@@ -292,6 +292,8 @@ def measure(row, P: dict, cfg) -> dict:
         cont_groups.setdefault(r, []).append(j)
     cmerged = {r: union_masks({j: tracks[j]["masks"] for j in mem}, mem) for r, mem in cont_groups.items()}
     level_reasons = {r: 0 for r in LEVEL_REASONS}
+    # per-frame reasons, record only (no effect on values): (object, native frame, reason) for failure views
+    trace_rigid, trace_level = [], []
 
     # ---------------- per-object series
     objs, track_ok, occl_ratio, flicker = [], [], [], 0
@@ -301,6 +303,7 @@ def measure(row, P: dict, cfg) -> dict:
     for k in audited:
         tr = tracks[k]
         mat = material[k]
+        oname = f"{tr['prompt']}#{tr['obj_id']}"
         present_native = tr["area"] > 0
         others = [tracks[j]["masks"] for j in range(len(tracks)) if j != k]
         occ = occlusion_flags(tr["masks"], others, T)
@@ -361,6 +364,8 @@ def measure(row, P: dict, cfg) -> dict:
             if first is not None:
                 m0 = mask_at(k, S_idx[first])
                 ys, xs = np.nonzero(m0 & P["valid"][first])
+                if len(ys) < 20:
+                    trace_rigid += [(oname, int(S_idx[i]), "few_points_first") for i in range(len(S_idx)) if present[i]]
                 if len(ys) >= 20:
                     kk = rng.choice(len(ys), size=min(200, len(ys)), replace=False)
                     obj_px = np.stack([ys[kk], xs[kk]], 1)
@@ -372,6 +377,8 @@ def measure(row, P: dict, cfg) -> dict:
                             continue
                         if touches_border(tr["masks"].get(int(S_idx[i])), edge_px):
                             n_edge_rigid += 1                 # F3: object cut by the frame border -> Unknown
+                            trace_rigid.append((oname, int(S_idx[i]),
+                                                "edge:" + border_sides(tr["masks"].get(int(S_idx[i])), edge_px)))
                             continue
                         bgi = _propagate(bg0, P["flows"][first:i], G)
                         obi = _propagate(obj_px, P["flows"][first:i], G)
@@ -391,6 +398,9 @@ def measure(row, P: dict, cfg) -> dict:
                         res = rigid_quantity(ref_bg3[keep_b], cur_bg, ref_ob3[keep_o], cur_ob,
                                              M["ransac_iters"], M["ransac_inlier_px"], rng=rng)
                         c_fac = 1.0
+                        why = "ok" if res["valid"] else ("bg_fail" if res["bg_inlier"] < 0.5 else "obj_fail")
+                        if keep_o.sum() < 6:
+                            why = "few_points"
                         if not res["valid"] and scale is not None and scale["ok"][i] and scale["ok"][first]:
                             # F1 fallback: background RANSAC failed (textureless background, too few flow
                             # correspondences) -> scale from the median background depth ratio
@@ -399,7 +409,9 @@ def measure(row, P: dict, cfg) -> dict:
                                                  s_bg_override=scale["s"][i] / scale["s"][first])
                             c_fac = 0.8
                             n_fallback += int(res["valid"])
+                            why = "ok_fallback" if res["valid"] else why + "+fallback_fail"
                         bg_ok[i] |= res["valid"]
+                        trace_rigid.append((oname, int(S_idx[i]), why))
                         if res["valid"]:
                             q[i] = res["q"]
                             c_meas[i] = c_fac * min(res["bg_inlier"], res["obj_inlier"])
@@ -432,12 +444,15 @@ def measure(row, P: dict, cfg) -> dict:
                     cn = cnat.get(int(t))
                     if cn is None or not cn.any():
                         level_reasons["no_container"] += 1
+                        trace_level.append((oname, int(t), "no_container"))
                         continue
                     if touches_border(cn, edge_px):
                         level_reasons["edge"] += 1       # F3
+                        trace_level.append((oname, int(t), "edge:" + border_sides(cn, edge_px)))
                         continue
                     if np.isfinite(h_ref) and mask_aspect(cn) < h_min * h_ref:
                         level_reasons["truncated"] += 1  # F4: upper part hidden -> H and h/H would be wrong
+                        trace_level.append((oname, int(t), "truncated"))
                         continue
                     cm, lm = _resize(cn, G).astype(bool), mask_at(k, t)
                     sm = None
@@ -457,15 +472,19 @@ def measure(row, P: dict, cfg) -> dict:
                         front = any(tracks[j]["prompt"] in TOOL_PROMPTS or tracks[j]["prompt"] in CONTAINERS
                                     for j in hit)
                         level_reasons["occluded" if front else "inserted"] += 1
+                        trace_level.append((oname, int(t), ("occluded:" if front else "inserted:")
+                                            + ",".join(tracks[j]["prompt"] for j in hit)))
                         continue
                     has_liq = lm is not None and bool((lm & box_fill(cm)).any())
                     if not has_liq and seen:
                         # F2-b: the liquid was seen in this container before and its mask is missing now —
                         # a segmentation miss, not an empty container (GAUGE: missing stays missing)
                         level_reasons["liquid_missing"] += 1
+                        trace_level.append((oname, int(t), "liquid_missing"))
                         continue
                     lv = fill_level(cm, lm if lm is not None else np.zeros(G, bool), sm, M["tilt_max_deg"])
                     level_reasons[lv["reason"] if lv["reason"] in level_reasons else "few_columns"] += 1
+                    trace_level.append((oname, int(t), lv["reason"] + (f":{lv['q']:.2f}" if lv["valid"] else "")))
                     if lv["valid"]:
                         q[i], c_meas[i] = lv["q"], lv["col_frac"] if lv["reason"] == "ok" else 1.0
                     seen |= has_liq
@@ -491,6 +510,7 @@ def measure(row, P: dict, cfg) -> dict:
                                        float(M.get("common_mode_spread", 0.05)),
                                        int(M.get("common_mode_min_objs", 2)))
         for o in rig:
+            trace_rigid += [(o.obj, int(S_idx[i]), "common_mode") for i in np.nonzero(cm_frames & np.isfinite(o.q))[0]]
             o.q[cm_frames] = np.nan
             o.c_meas[cm_frames] = 0.0
     if any(o.material in ("rigid", "liquid") for o in objs):    # Unknown count after the common-mode check
@@ -538,7 +558,8 @@ def measure(row, P: dict, cfg) -> dict:
                  scale_fallback_used=int(n_fallback), edge_excluded_rigid=int(n_edge_rigid),
                  level_reasons=dict(level_reasons), containers_merged=int(len(cont_rep) - len(cont_groups)),
                  pour_miss=inter_diag.get("pour_miss"), generic_excluded=generic_excluded,
-                 caption_noun_coverage=_noun_coverage(prompts, tracks))
+                 caption_noun_coverage=_noun_coverage(prompts, tracks),
+                 trace=dict(rigid=trace_rigid, level=trace_level))
     return dict(objs=objs, stats=stats, duration=float(T / fps), relations=rel_log, cut_v6_reference=cut_ref,
                 counts={k: (v[0].astype(np.int16), v[1]) for k, v in count_series.items()},
                 pvb=pvb, timing=P.get("timing", {}))

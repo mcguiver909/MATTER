@@ -18,6 +18,14 @@ def touches_border(mask, px: int = 1) -> bool:
     return bool(mask[:px].any() or mask[-px:].any() or mask[:, :px].any() or mask[:, -px:].any())
 
 
+def border_sides(mask, px: int = 1) -> str:
+    """Which frame borders the mask touches: subset of 'T' (top), 'B' (bottom), 'L', 'R'."""
+    if mask is None or not mask.any():
+        return ""
+    return "".join(c for c, hit in (("T", mask[:px].any()), ("B", mask[-px:].any()), ("L", mask[:, :px].any()),
+                                    ("R", mask[:, -px:].any())) if hit)
+
+
 def box_fill(mask) -> np.ndarray:
     """Filled bounding rectangle of a mask (same shape)."""
     out = np.zeros_like(mask, dtype=bool)
