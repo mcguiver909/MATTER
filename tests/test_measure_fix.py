@@ -506,17 +506,18 @@ def test_caption_context_words_match_whole_words_only():
     pos = {POUR_RE: ["a man pours water", "water pouring into a cup", "the glass is being filled", "she fills the jug",
                      "a man pours a drink",
                      "coffee drips into a jar", "juice trickling down", "milk spilled on the table", "water flowing",
-                     "she tops up the glass", "the sink drains", "a stream of water", "honey drizzled on toast"],
+                     "she tops up the glass", "the sink drains", "a stream of water", "honey drizzled on toast",
+                     "liquid splash around the container", "ladling soup into a bowl"],
            EAT_RE: ["a boy eats an apple", "drinking coffee", "she takes a bite", "he drank the milk"],
            HEAT_RE: ["butter melting in a pan", "boiling water", "a heated pan"],
-           MIX_RE: ["stirring soup", "a blender on the counter", "paint being mixed"]}
+           MIX_RE: ["stirring soup", "a blender on the counter", "paint being mixed", "stir and mix the rice"]}
     neg = {POUR_RE: ["a glass filled with water", "salmon fillets", "a downpour outside", "a dripless candle",
-                     "an empty glass"],
+                     "an empty glass", "adding a splash of color", "a splash of colour", "scrub a black ladle"],
            EAT_RE: ["creating ripples", "featuring a cup", "beneath the table", "meat on a plate", "repeatedly",
                     "breathtaking", "neatly stacked", "rainy weather", "a bit of water", "a bird feeder",
                     "a man pours a drink", "soft drinks", "flames consuming the log"],
            HEAT_RE: ["a wheat field", "a freezer door", "steaming coffee", "french fries", "condensation on a glass"],
-           MIX_RE: ["a mixture of colors", "a foam cup", "a milkshake"]}
+           MIX_RE: ["a mixture of colors", "a foam cup", "a milkshake", "a mix of green and red hues"]}
     for rx, caps in pos.items():
         assert all(rx.search(c) for c in caps)
     for rx, caps in neg.items():

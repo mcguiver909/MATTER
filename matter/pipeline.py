@@ -854,6 +854,9 @@ MIX_FORMS = (_forms("mix", "stir", "whisk", "blend", "shake", "swirl", "churn", 
                     "emulsify", irregular=("shook", "shaken"))
              | {"mixer", "mixers", "blender", "blenders"})
 MIX_FORMS -= {"foam", "foams"}                       # nouns ("a foam cup"); foaming / foamed stay
+# caption examples (12/06, train captions): idioms and object nouns that are not liquid motion
+POUR_FORMS = (POUR_FORMS - {"splash", "ladle", "ladles"}) | {r"splash(?!\s+of\s+colou?r)"}   # "a splash of color"
+MIX_FORMS = (MIX_FORMS - {"mix"}) | {r"mix(?!\s+of\b)"}                                    # "a mix of hues"
 POUR_RE, HEAT_RE, EAT_RE, MIX_RE = (_words(f) for f in (POUR_FORMS, HEAT_FORMS, EAT_FORMS, MIX_FORMS))
 POUR_WORDS = POUR_RE                                  # kept name
 
