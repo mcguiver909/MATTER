@@ -59,7 +59,7 @@ def run_objects(objs, th, cfg, name: str, tau_c: float | None = None):
         chk |= checkable(s, th, cfg, v["use_relations"], v["use_v6"], v["proxy"], v["material_semantics"])
         proxy = v["proxy"] or s.proxy
         if proxy in ("size", "level", "area", "area3d"):
-            q1 += q1_filter(s, th, cfg, proxy)[2]
+            q1 += q1_filter(s, th, cfg, proxy, v["use_relations"])[2]
     return evs, conf, chk, q1, exempt
 
 

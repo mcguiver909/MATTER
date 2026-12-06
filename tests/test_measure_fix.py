@@ -339,17 +339,89 @@ def test_guard_helpers_v3():
     assert rim_width(a, 5, 10) == 10
 
 
-def test_both_way_relations_widen_admissible_change():
-    from matter.engine.core import Thresholds, admissible
+def _pour_ctx_liquid(q=None, T=3.0, dt=0.25):
     from matter.engine.series import ObjSeries, Rel
-    t = np.arange(0, 3, 0.25)
-    q = np.full(len(t), 0.5, np.float32)
-    s = ObjSeries("v", "water#1", "liquid", t, q, np.ones_like(q), np.ones(len(t), bool), np.ones_like(q),
-                  np.ones_like(q), rels=[Rel("pour_ctx", 0, 0.0, 3.0, 1.0)])
-    th = Thresholds(theta={("liquid", "level", 1.0): 0.05}, kappa={("liquid", "level", "pour_ctx"): 0.1})
+    t = np.arange(0, T, dt)
+    q = np.full(len(t), 0.5, np.float32) if q is None else np.asarray(q, np.float32)
+    one = np.ones_like(q)
+    return ObjSeries("v", "water#1", "liquid", t, q, one, np.ones(len(t), bool), one, one,
+                     rels=[Rel("pour_ctx", 0, 0.0, T, 1.0)])
+
+
+def test_insert_widens_admissible_change_both_ways():
+    from matter.engine.core import Thresholds, admissible
+    from matter.engine.series import Rel
+    s = _pour_ctx_liquid()
+    s.rels = [Rel("insert", 0, 0.0, 3.0, 1.0)]
+    th = Thresholds(theta={("liquid", "level", 1.0): 0.05}, kappa={("liquid", "level", "insert"): 0.1})
     l, u = admissible(th, s, 0.0, 1.0, True, "level")
-    assert l < -0.05 and u > 0.05                                      # gradual change either way
+    assert l < -0.05 and u > 0.05
     assert admissible(th, s, 0.0, 1.0, False, "level") == (-0.05, 0.05)
+
+
+def test_pour_ctx_short_window_uses_theta_pour_without_basic_theta():
+    """Calibration review (12/06, @자연 item ①-1): container liquids have no basic θ (2 CN scenes); inside pour_ctx
+    the pouring-video θ_pour must be used anyway (R-full), with no κ involved."""
+    from matter.engine.core import Thresholds, admissible
+    s = _pour_ctx_liquid()
+    th = Thresholds(theta={("liquid", "level", 0.5, "pour_ctx"): 0.08})          # no basic θ, no κ
+    assert admissible(th, s, 0.0, 0.5, True, "level") == (-0.08, 0.08)
+    assert admissible(th, s, 0.0, 0.5, False, "level") is None                   # R-mat: no relations -> basic θ
+
+
+def test_pour_ctx_long_window_is_not_checked():
+    """Item ①-2: gradual change inside pour_ctx is admissible -> W_g windows are None (V3 / V4 not checked), also
+    when a basic θ for W_g exists; checkable() therefore drops V3 / V4 for this series."""
+    from matter.engine.core import Thresholds, admissible, checkable, detect
+    q = np.linspace(0.2, 0.8, 12)                                                # steady rise: pouring
+    s = _pour_ctx_liquid(q)
+    th = Thresholds(theta={("liquid", "level", 0.5, "pour_ctx"): 0.2, ("liquid", "level", 1.5): 0.01},
+                    slope={("liquid", "level"): 0.01})
+    assert admissible(th, s, 0.0, 1.5, True, "level") is None
+    assert not ({"V3", "V4"} & checkable(s, th, CFG, True, True, "level"))
+    ev, _ = detect(s, th, CFG, use_relations=True, use_v6=False)
+    assert not [e for e in ev if e.pattern in ("V3", "V4")]
+
+
+def test_pour_ctx_sudden_drop_is_flagged_with_theta_pour():
+    """A sudden halving inside pour_ctx exceeds θ_pour -> V1 (12/06: only sudden changes remain candidates)."""
+    from matter.engine.core import Thresholds, detect
+    q = np.r_[np.full(6, 0.6), np.full(6, 0.3)]
+    s = _pour_ctx_liquid(q)
+    th = Thresholds(theta={("liquid", "level", 0.5, "pour_ctx"): 0.08})
+    ev, _ = detect(s, th, CFG, use_relations=True, use_v6=False)
+    assert any(e.pattern == "V1" for e in ev)
+
+
+def test_q1_filter_uses_theta_pour_inside_pour_ctx():
+    """Item ①-3: the Q1 noise filter reads θ through the same lookup, so it is active for pour_ctx liquids."""
+    from matter.engine.core import Thresholds, q1_filter
+    q = 0.5 + 0.01 * np.array([1, -1] * 6)                                       # small oscillation
+    s = _pour_ctx_liquid(q)
+    th = Thresholds(theta={("liquid", "level", 0.5, "pour_ctx"): 0.08})
+    _, _, nseg = q1_filter(s, th, CFG, "level", use_relations=True)
+    assert nseg > 0
+    assert q1_filter(s, th, CFG, "level", use_relations=False)[2] == 0          # R-mat: no basic θ -> off
+
+
+def test_calibration_builds_theta_pour_and_applies_scene_and_window_minimum():
+    """Item ①-4 and ②: pour_ctx-only W_s windows feed θ_pour; θ needs both enough scenes and enough windows."""
+    from matter.engine.calibrate import calibrate
+    rng = np.random.default_rng(0)
+    series, scene_of = [], {}
+    for k in range(25):
+        s = _pour_ctx_liquid(0.5 + 0.01 * rng.standard_normal(40), T=10.0)
+        s.video_id = f"v{k}"
+        scene_of[s.video_id] = f"sc{k}"
+        series.append(s)
+    cfg = {**CFG, "engine": {**CFG["engine"], "min_scenes_theta": 20, "min_windows_theta": 300}}
+    th = calibrate(series, scene_of, cfg)
+    key = ("liquid", "level", cfg["engine"]["windows"]["short"], "pour_ctx")
+    assert key in th.theta and th.n_windows[("theta",) + key] >= 300
+    assert ("liquid", "level", cfg["engine"]["windows"]["short"]) not in th.theta   # no basic θ from pour_ctx
+    assert not any(k[2] == "pour_ctx" for k in th.kappa)                           # no κ path for pour_ctx
+    th2 = calibrate(series[:19], scene_of, cfg)                                     # 19 scenes -> missing
+    assert key not in th2.theta
 
 
 # ------------------------------------------------------------------ code review fixes (2026-12-06, @자연)

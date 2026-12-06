@@ -38,12 +38,15 @@ def fit(cn_ids, tag=""):
         th = calibrate(series, scene_of, cfg, n_boot=a.bootstrap if name in ("mat", "pooled") else 0, **kw)
         pickle.dump(th, open(out / f"thresholds_{name}{tag}.pkl", "wb"))
         if name == "mat":
-            rows = [dict(kind=k[0], key="|".join(map(str, k[1:])), scenes=n,
+            rows = [dict(kind=k[0], key="|".join(map(str, k[1:])), scenes=n, windows=th.n_windows.get(k),
                          value=getattr(th, k[0]).get(k[1:]) if hasattr(th, k[0]) else None,
                          ci=th.ci.get(k)) for k, n in th.n_scenes.items()]
             pd.DataFrame(rows).to_csv(out / f"thresholds_mat{tag}.csv", index=False)
             weak = [k for k, v in th.delta_min.items() if (k[0], k[1]) in th.eps_m and v <= th.eps_m[(k[0], k[1])]]
-            print("  mat: θ keys", len(th.theta), "| κ", th.kappa, "| δ_min", th.delta_min, "| ε_M", th.eps_m)
+            print("  mat: θ", {"|".join(map(str, k)): round(v, 4) for k, v in th.theta.items()})
+            print("       κ", th.kappa, "| δ_min", th.delta_min, "| ε_M", th.eps_m)
+            print("       null sizes", {"|".join(map(str, k)): len(v) for k, v in th.null.items()
+                                       if k[2] in ("V1", "V2")})
             if weak:
                 print("  V6 Unknown because δ_min <= ε_M for:", weak)
     from dataclasses import replace as _r

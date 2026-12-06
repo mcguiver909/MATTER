@@ -20,7 +20,11 @@ PATTERNS = ("V1", "V2", "V3", "V4", "V5", "V6")
 RELATIVE = ("size", "area", "area3d")          # proxies normalised by Q_ref
 # relations with unknown direction (sign 0): an object dropped into a liquid ('insert'), or a caption that says
 # liquid is poured when no pour relation was found ('pour_ctx'). Both widen 𝒜 by their calibrated rate κ only.
-BOTH_WAYS = ("insert", "pour_ctx")
+BOTH_WAYS = ("insert",)
+# pour_ctx (caption says pouring, no pour relation found): judged with the pouring-video θ (m, proxy, W_s, "pour_ctx")
+# calibrated on CN windows inside pour_ctx; long windows are not checked there (gradual change admissible, 12/06).
+# It replaced the κ(pour_ctx) path, which never had enough CN scenes (calibration review 12/06).
+POUR_CTX = "pour_ctx"
 COVER = {                                      # material -> patterns that may be checked (plan §4.3 table)
     "rigid": {"V1", "V2", "V3", "V4", "V5"},
     "liquid": {"V1", "V2", "V3", "V4", "V5", "V6"},
@@ -133,7 +137,7 @@ def windows(s: ObjSeries, W: float, step: float | None = None):
 @dataclass
 class Thresholds:
     """Calibrated values. Missing key -> Unknown (never merged across incompatible keys)."""
-    theta: dict = field(default_factory=dict)        # (mat, proxy, W) -> θ
+    theta: dict = field(default_factory=dict)        # (mat, proxy, W) -> θ; (mat, proxy, W_s, "pour_ctx") -> θ_pour
     slope: dict = field(default_factory=dict)        # (mat, proxy) -> |β| quantile
     kappa: dict = field(default_factory=dict)        # (mat, proxy, kind) -> rate per s
     delta_min: dict = field(default_factory=dict)    # (mat, proxy, D_bin, role) -> min cumulative change
@@ -141,6 +145,7 @@ class Thresholds:
     null: dict = field(default_factory=dict)         # (mat, proxy, pattern, W[, role]) -> sorted residuals
     disc_rate: dict = field(default_factory=dict)    # (mat, kind) -> (k, n)
     n_scenes: dict = field(default_factory=dict)
+    n_windows: dict = field(default_factory=dict)
     ci: dict = field(default_factory=dict)           # threshold -> (lo, hi) scene-bootstrap 95% CI
     pooled_material: bool = False
     alpha: float = 0.01
@@ -151,18 +156,38 @@ class Thresholds:
         return "liquid" if m == "liquid" else m
 
 
+def in_pour_ctx(s: ObjSeries, a: float | None = None, b: float | None = None) -> bool:
+    """A pour_ctx relation overlaps [a, b] (any time when a is None)."""
+    if a is None:
+        return any(r.kind == POUR_CTX for r in s.rels)
+    return any(r.kind == POUR_CTX for r in s.active_rels(a, b))
+
+
+def theta_of(th: Thresholds, s: ObjSeries, proxy: str, W: float, a: float | None = None, b: float | None = None,
+             use_relations: bool = True):
+    """θ for the window [a, b] of s. Inside pour_ctx (only when relations are used, i.e. R-full) the pouring-video
+    θ_pour applies; it exists for W_s only, so long windows there get None (not checked). Elsewhere the basic θ.
+    Every θ lookup of the engine goes through here (admissible, Q1 filter, V5)."""
+    m = th.key_mat(s.material)
+    if use_relations and in_pour_ctx(s, a, b):
+        return th.theta.get((m, proxy, W, POUR_CTX))
+    return th.theta.get((m, proxy, W))
+
+
 def admissible(th: Thresholds, s: ObjSeries, a: float, W: float, use_relations: bool, proxy: str,
                t_change: float | None = None, tol: float = 0.1, role_free: bool = False):
     """𝒜 = [l, u] for window [a, a+W]; None if θ (or a needed κ) is unavailable (Unknown).
     A relation widens 𝒜 only if its evidence started no later than the change onset t_change (+tol): the cause
     must precede the effect (plan §4.2 step 1)."""
     m = th.key_mat(s.material)
-    theta = th.theta.get((m, proxy, W))
+    theta = theta_of(th, s, proxy, W, a, a + W, use_relations)     # θ_pour first inside pour_ctx (review 12/06)
     if theta is None:
         return None
     l, u = -theta, theta
     if use_relations:
         for r in s.active_rels(a, a + W):
+            if r.kind == POUR_CTX:                       # already in θ_pour, no κ
+                continue
             if t_change is not None and r.t_s > t_change + tol:
                 continue
             k = th.kappa.get((m, proxy, r.kind))
@@ -252,19 +277,20 @@ def rel_conf(s: ObjSeries, a: float, b: float) -> float:
     return min([r.c for r in rs]) if rs else 1.0
 
 
-def q1_filter(s: ObjSeries, th: Thresholds, cfg: dict, proxy: str):
+def q1_filter(s: ObjSeries, th: Thresholds, cfg: dict, proxy: str, use_relations: bool = True):
     """Measurement quality Q1 (plan §4.3): within 1 s, >= 3 direction changes with amplitude < θ -> U = 0;
     amplitude >= θ with confident tracking -> V5 (flicker-like recovery) candidates.
     Returns (filtered series, list of (t0, t1, amplitude_norm) candidates, number of Q1 noise segments)."""
     Ws = cfg["engine"]["windows"]["short"]
-    m = th.key_mat(s.material)
-    theta = th.theta.get((m, proxy, Ws))
     src = _src(s, proxy)
-    if theta is None or len(s.t) < 4:
+    if len(s.t) < 4:
         return s, [], 0
     bad = np.zeros(len(s.t), bool)
     cands, nseg = [], 0
     for a in np.arange(s.t[0], s.t[-1] - 1.0 + 1e-9, 0.5):
+        theta = theta_of(th, s, proxy, Ws, a, a + 1.0, use_relations)
+        if theta is None:
+            continue
         mm = (s.t >= a) & (s.t <= a + 1.0) & np.isfinite(src)
         y = src[mm]
         if len(y) < 4:
@@ -331,7 +357,7 @@ def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=T
         return [], []                                   # out of scope: exempt, not "checked and normal"
     allowed = COVER.get(s.material, {"V1", "V2"}) if material_semantics else set(PATTERNS)
     cont = proxy in ("size", "level", "area", "area3d")
-    s, q1_cands, _ = q1_filter(s, th, cfg, proxy) if cont else (s, [], 0)
+    s, q1_cands, _ = q1_filter(s, th, cfg, proxy, use_relations) if cont else (s, [], 0)
     slope_thr = th.slope.get((m, proxy))
     eps = th.eps_m.get((m, proxy))
     events, check_conf = [], []
@@ -420,7 +446,7 @@ def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=T
             if not len(later):
                 continue
             i_min = later[np.argmin(src[later])] if len(later) else None
-            theta = th.theta.get((m, proxy, Ws))
+            theta = theta_of(th, s, proxy, Ws, e.t, float(s.t[later[-1]]), use_relations)
             if theta is None:
                 continue
             for i in later[later > i_min] if i_min is not None else []:
@@ -448,7 +474,7 @@ def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=T
             r = residual(d, (l, u))
             if np.isfinite(r) and r > 0 and d < l:
                 theta = th.theta.get((m, proxy, Wg))
-                tags = ("reverse",) if d < -theta else ()
+                tags = ("reverse",) if theta is not None and d < -theta else ()
                 C = _conf(s, rel.t_s, rel.t_e, rel.c, proxy)
                 Z = z_score(th, (m, proxy, "V6", dbin, _role(rel)), r)
                 events.append(Event(s.video_id, s.obj, s.material, "V6", rel.t_s, rel.t_e, r, Z, C, "continuous", tags))

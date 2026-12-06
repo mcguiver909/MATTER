@@ -100,8 +100,11 @@ engine:
   kappa_q: 0.95
   delta_min_q: 0.05
   eps_m_q: 0.95
-  min_scenes_theta: 100
-  min_scenes_other: 50
+  # minimum data per key (rule fixed 12/06 before re-calibration; plan v3 had 100 / 50 scenes, unreachable for
+  # liquids: CN-train has 50 liquid-level scenes in all). θ: scenes AND windows (α = 1% rests on the top windows)
+  min_scenes_theta: 20
+  min_windows_theta: 300
+  min_scenes_other: 10
   merge_gap_s: 0.25
   tau_c_candidates: [0.3, 0.5, 0.7]
   target_fpr_cn: 0.10

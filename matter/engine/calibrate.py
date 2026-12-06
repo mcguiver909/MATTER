@@ -5,7 +5,11 @@ Roles of data (v3.7):
   CN val videos   -> τ_video (FPR <= 10%) and τ_C (scripts/07_run_rules.py)
   test            -> reporting only
 θ sample S_normal: |Δ̃_W q| over CN windows with U = 1 and no interaction within ±1 s (plan §4.3 formula).
-Minimum independent source scenes: 100 for θ, 50 for the others; below -> key missing (Unknown).
+Minimum data (rule fixed 12/06 before re-calibrating, docs/MEASURE_FIX_PLAN.md): θ needs >= min_scenes_theta source
+scenes AND >= min_windows_theta windows (at α = 1% the quantile rests on the top windows); the others need
+>= min_scenes_other scenes; below -> key missing (Unknown). Plan v3 had 100 / 50 scenes, which Physion-Eval CN-train
+cannot reach for liquids (50 scenes in all).
+pour_ctx windows (and nothing else nearby) give the pouring-video θ_pour, key (mat, proxy, W_s, "pour_ctx").
 Incompatible keys are never merged (a³ vs h/H, sink vs source, duration bins). Every threshold gets a
 source-scene bootstrap 95% CI (Thresholds.ci). If CN-train alone cannot reach the minimum, cross-fitting
 over train+val CN is available in scripts/06_calibrate.py (--crossfit).
@@ -14,7 +18,7 @@ from __future__ import annotations
 from collections import defaultdict
 import numpy as np
 from .core import (Thresholds, windows, norm_delta, rel_delta, theil_sen, admissible, duration_bin, v6_spec, RELATIVE,
-                   EXEMPT, _src)
+                   EXEMPT, _src, POUR_CTX)
 from .series import ObjSeries
 
 
@@ -81,12 +85,16 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
         src = _src(s, proxy)
         for W in (Ws, Wg):
             for a in windows(s, W):
-                if _near_rel(s, a, a + W) or s.in_unknown_context(a, a + W):
+                if s.in_unknown_context(a, a + W):
                     continue
+                near = {r.kind for r in s.active_rels(a - 1.0, a + W + 1.0)}
                 d = norm_delta(s, a, a + W, W, None, proxy)
-                A_theta.add((m, proxy, W), abs(d), sc)
-                if W == Wg:
-                    A_eps.add((m, proxy), abs(d), sc)        # stationary-window measurement error
+                if not near:
+                    A_theta.add((m, proxy, W), abs(d), sc)
+                    if W == Wg:
+                        A_eps.add((m, proxy), abs(d), sc)    # stationary-window measurement error
+                elif near == {POUR_CTX} and W == Ws:         # pouring-video θ_pour (short windows only)
+                    A_theta.add((m, proxy, W, POUR_CTX), abs(d), sc)
         for a in windows(s, Wg):
             if _near_rel(s, a, a + Wg) or s.in_unknown_context(a, a + Wg):
                 continue
@@ -97,7 +105,7 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
                 A_slope.add((m, proxy), abs(theil_sen(s.t[mm], src[mm] / denom)), sc)
         for r in s.rels:
             D = r.t_e - r.t_s
-            if D <= 0:
+            if D <= 0 or r.kind == POUR_CTX:                 # pour_ctx uses θ_pour, not κ
                 continue
             d = rel_delta(s, r, cfg, proxy)
             if np.isfinite(d) and (r.sign == 0 or np.sign(d) == np.sign(r.sign)):
@@ -105,10 +113,12 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
             if r.kind == "pour" and r.sign != 0 and D >= v6min and np.isfinite(d):
                 A_dmin.add((m, proxy, duration_bin(D), "sink" if r.sign > 0 else "source"), r.sign * d, sc)
 
-    def q(acc, key, qq, min_sc, name):
+    def q(acc, key, qq, min_sc, name, min_win=0):
         n = acc.n_scenes(key)
-        th.n_scenes[(name,) + (key if isinstance(key, tuple) else (key,))] = n
-        if n < min_sc:
+        k_ = (name,) + (key if isinstance(key, tuple) else (key,))
+        th.n_scenes[k_] = n
+        th.n_windows[k_] = len(acc.v[key])
+        if n < min_sc or len(acc.v[key]) < min_win:
             return None
         val = float(np.quantile(acc.v[key], qq))
         if n_boot:
@@ -116,7 +126,7 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
         return val
 
     for key in A_theta.v:
-        th.theta[key] = q(A_theta, key, 1 - alpha, E["min_scenes_theta"], "theta")
+        th.theta[key] = q(A_theta, key, 1 - alpha, E["min_scenes_theta"], "theta", E.get("min_windows_theta", 0))
     for key in A_slope.v:
         th.slope[key] = q(A_slope, key, 1 - alpha, E["min_scenes_other"], "slope")
     for key in A_kappa.v:
@@ -174,6 +184,9 @@ def count_table(series: list[ObjSeries], scene_of: dict, cfg: dict) -> list[dict
             if np.isfinite(s.q).sum() >= 2:
                 acc[("theta", s.material, proxy)].add(sc)
         for r in s.rels:
+            if r.kind == POUR_CTX:
+                acc[("theta", s.material, proxy, POUR_CTX)].add(sc)
+                continue
             acc[("kappa", s.material, proxy, r.kind)].add(sc)
             D = r.t_e - r.t_s
             if r.kind == "pour" and D >= cfg["interaction"]["v6_min_cause_s"]:

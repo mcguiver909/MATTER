@@ -6,7 +6,8 @@ from matter.engine.core import detect, video_score
 from matter.engine.rules import run_variant, pvb_r09, pvb_r21
 from matter.features import matter_features, raw_q_plus_features, raw_q_features
 
-CFG = load_config(overrides=["engine.min_scenes_theta=20", "engine.min_scenes_other=10"])
+# small synthetic pool (60 scenes, ~180 long windows): the window minimum of the real data (300) is lowered here
+CFG = load_config(overrides=["engine.min_scenes_theta=20", "engine.min_scenes_other=10", "engine.min_windows_theta=50"])
 
 
 def make(vid, mat, q, fps=4.0, rels=(), disc=(), noise=0.005, seed=0):
