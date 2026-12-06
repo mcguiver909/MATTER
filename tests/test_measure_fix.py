@@ -503,16 +503,41 @@ def test_caption_context_words_match_whole_words_only():
     """Calibration review (12/06): substring matching caught 'filled' (static liquid) as pouring and
     'creating / features / beneath / meat' as eating, which made most train liquids pour_ctx or Unknown."""
     from matter.pipeline import POUR_RE, HEAT_RE, EAT_RE, MIX_RE
-    pos = {POUR_RE: ["a man pours water", "water pouring into a cup", "the glass is being filled", "she fills the jug"],
+    pos = {POUR_RE: ["a man pours water", "water pouring into a cup", "the glass is being filled", "she fills the jug",
+                     "coffee drips into a jar", "juice trickling down", "milk spilled on the table", "water flowing",
+                     "she tops up the glass", "the sink drains", "a stream of water", "honey drizzled on toast"],
            EAT_RE: ["a boy eats an apple", "drinking coffee", "she takes a bite"],
            HEAT_RE: ["butter melting in a pan", "boiling water", "a heated pan"],
            MIX_RE: ["stirring soup", "a blender on the counter", "paint being mixed"]}
-    neg = {POUR_RE: ["a glass filled with water", "salmon fillets", "a downpour outside"],
+    neg = {POUR_RE: ["a glass filled with water", "salmon fillets", "a downpour outside", "a dripless candle",
+                     "an empty glass"],
            EAT_RE: ["creating ripples", "featuring a cup", "beneath the table", "meat on a plate", "repeatedly",
-                    "breathtaking", "neatly stacked", "rainy weather"],
-           HEAT_RE: ["a wheat field", "a freezer door"],
-           MIX_RE: ["a mixture of colors"]}
+                    "breathtaking", "neatly stacked", "rainy weather", "a bit of water", "a bird feeder"],
+           HEAT_RE: ["a wheat field", "a freezer door", "steaming coffee", "french fries"],
+           MIX_RE: ["a mixture of colors", "a foam cup", "a milkshake"]}
     for rx, caps in pos.items():
         assert all(rx.search(c) for c in caps)
     for rx, caps in neg.items():
         assert not any(rx.search(c) for c in caps)
+
+
+def test_caption_context_words_match_every_verb_form():
+    """All inflections are matched: -s / -es / -ies, -ed / -d / -ied, -ing (e-drop, consonant doubling) and the
+    irregular forms, for every base of the four lists."""
+    import re
+    from matter.pipeline import POUR_RE, HEAT_RE, EAT_RE, MIX_RE, POUR_FORMS, HEAT_FORMS, EAT_FORMS, MIX_FORMS
+    forms = {POUR_RE: ["pour", "pours", "poured", "pouring", "drip", "drips", "dripped", "dripping", "spill", "spilled",
+                       "spilt", "spilling", "empties", "emptied", "emptying", "drizzles", "drizzled", "drizzling",
+                       "squeezes", "trickled", "splashes", "fills", "filling", "topped up", "gets filled"],
+             HEAT_RE: ["melts", "melted", "melting", "dissolves", "dissolving", "boils", "boiled", "froze", "freezing",
+                       "simmering", "evaporates", "evaporated", "sizzled", "fried", "frying", "thawed"],
+             EAT_RE: ["eats", "ate", "eaten", "eating", "bites", "bitten", "biting", "drinks", "drank", "drinking",
+                      "sips", "sipped", "sipping", "swallowed", "tasting", "fed", "feeding", "nibbles"],
+             MIX_RE: ["mixes", "mixed", "mixing", "stirs", "stirred", "stirring", "whisks", "blended", "shakes",
+                      "shook", "shaken", "shaking", "swirling", "foaming", "sloshes", "emulsifies", "agitating"]}
+    for rx, fs in forms.items():
+        for f in fs:
+            assert rx.search(f"someone {f} it"), f
+    for F in (POUR_FORMS, HEAT_FORMS, EAT_FORMS, MIX_FORMS):            # every generated form is matched as a word
+        rx = re.compile(r"\b(?:" + "|".join(F) + r")\b")
+        assert all(rx.search(f"x {f} y") for f in F if "\\" not in f and "(" not in f)

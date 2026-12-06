@@ -800,22 +800,58 @@ def _noun_coverage(prompts: dict, tracks: list) -> float:
     return float(np.mean([n in seen for n in nouns]))
 
 
-# caption context words, matched as whole words (calibration review 12/06): plain substrings caught "filled"
+# caption context words, matched as whole words (calibration review 12/06). Plain substrings caught "filled"
 # (a glass filled with water: static liquid) and "creating / features / beneath / meat" for "eat", so most train
-# captions made their liquids pour_ctx or Unknown. Static "filled" is not pouring; "being filled" is.
-def _words(*forms):
-    return re.compile(r"\b(?:" + "|".join(forms) + r")\b")
+# captions made their liquids pour_ctx or Unknown. The lists are built from word meaning (dictionary), not from the
+# data and never from the expert explanations (labels): verbs with their regular / irregular forms.
+_DOUBLE = {"drip", "stir", "sip", "dip", "drop", "slop"}
 
 
-POUR_RE = _words("pour", "pours", "poured", "pouring", "fill", "fills", "filling", r"(?:being|gets|getting)\s+filled",
-                 "refill", "refills", "refilled", "refilling", "decant", "decants", "decanted", "decanting")
-HEAT_RE = _words("melt", "melts", "melted", "melting", "dissolve", "dissolves", "dissolved", "dissolving",
-                 "boil", "boils", "boiled", "boiling", "heat", "heats", "heated", "heating", "preheat", "preheated",
-                 "preheating", "thaw", "thaws", "thawed", "thawing", "freeze", "freezes", "freezing")
-EAT_RE = _words("eat", "eats", "eating", "eaten", "ate", "bite", "bites", "biting", "bitten", "chew", "chews", "chewed",
-                "chewing", "drink", "drinks", "drinking", "drank", "sip", "sips", "sipped", "sipping")
-MIX_RE = _words("mix", "mixes", "mixed", "mixing", "stir", "stirs", "stirred", "stirring", "whisk", "whisks", "whisked",
-                "whisking", "blend", "blends", "blended", "blending", "mixer", "mixers", "blender", "blenders")
+def _forms(*bases, irregular=()):
+    out = set(irregular)
+    for b in bases:
+        out.add(b)
+        if re.search(r"(s|sh|ch|x|z)$", b):
+            out.add(b + "es")
+        elif re.search(r"[^aeiou]y$", b):
+            out.add(b[:-1] + "ies")
+        else:
+            out.add(b + "s")
+        if b in _DOUBLE:
+            out |= {b + b[-1] + "ed", b + b[-1] + "ing"}
+        elif b.endswith("e"):
+            out |= {b + "d", b[:-1] + "ing"}
+        elif re.search(r"[^aeiou]y$", b):
+            out |= {b[:-1] + "ied", b + "ing"}
+        else:
+            out |= {b + "ed", b + "ing"}
+    return out
+
+
+def _words(forms):
+    return re.compile(r"\b(?:" + "|".join(sorted(forms, key=len, reverse=True)) + r")\b")
+
+
+# liquid moving from one place to another (normal transfer; judged with the pouring-video θ). Static "filled" and
+# the adjective "empty" are not actions; "being / gets filled" is.
+POUR_FORMS = (_forms("pour", "refill", "decant", "drip", "dribble", "trickle", "spill", "flow", "stream", "splash",
+                     "squirt", "spray", "gush", "cascade", "leak", "overflow", "drain", "siphon", "ladle", "dispense",
+                     "drizzle", "squeeze", "spout", "slop", irregular=("spilt",))
+              | {"fill", "fills", "filling", "empties", "emptied", "emptying", r"(?:being|gets|getting|got)\s+filled",
+                 r"top(?:s|ped|ping)?\s+up"})
+# heating / phase change: the amount of a liquid (or ice) changes by physics the engine does not model -> Unknown
+HEAT_FORMS = _forms("melt", "dissolve", "boil", "simmer", "heat", "preheat", "thaw", "freeze", "evaporate", "condense",
+                    "sizzle", irregular=("froze", "fry", "fried", "frying", "condensation", "evaporation"))
+# eating / drinking: food or liquid is consumed -> Unknown
+EAT_FORMS = _forms("eat", "bite", "chew", "drink", "sip", "swallow", "gulp", "slurp", "lick", "taste", "nibble",
+                   "munch", "devour", "consume", "feed", "suck", irregular=("ate", "eaten", "bitten", "drank", "fed"))
+# ("bit" left out: "a bit of water")
+# mixing / agitating a liquid: the surface and level are not stable -> Unknown
+MIX_FORMS = (_forms("mix", "stir", "whisk", "blend", "shake", "swirl", "churn", "froth", "foam", "agitate", "slosh",
+                    "emulsify", irregular=("shook", "shaken"))
+             | {"mixer", "mixers", "blender", "blenders"})
+MIX_FORMS -= {"foam", "foams"}                       # nouns ("a foam cup"); foaming / foamed stay
+POUR_RE, HEAT_RE, EAT_RE, MIX_RE = (_words(f) for f in (POUR_FORMS, HEAT_FORMS, EAT_FORMS, MIX_FORMS))
 POUR_WORDS = POUR_RE                                  # kept name
 
 
