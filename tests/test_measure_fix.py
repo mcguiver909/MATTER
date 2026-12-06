@@ -504,16 +504,18 @@ def test_caption_context_words_match_whole_words_only():
     'creating / features / beneath / meat' as eating, which made most train liquids pour_ctx or Unknown."""
     from matter.pipeline import POUR_RE, HEAT_RE, EAT_RE, MIX_RE
     pos = {POUR_RE: ["a man pours water", "water pouring into a cup", "the glass is being filled", "she fills the jug",
+                     "a man pours a drink",
                      "coffee drips into a jar", "juice trickling down", "milk spilled on the table", "water flowing",
                      "she tops up the glass", "the sink drains", "a stream of water", "honey drizzled on toast"],
-           EAT_RE: ["a boy eats an apple", "drinking coffee", "she takes a bite"],
+           EAT_RE: ["a boy eats an apple", "drinking coffee", "she takes a bite", "he drank the milk"],
            HEAT_RE: ["butter melting in a pan", "boiling water", "a heated pan"],
            MIX_RE: ["stirring soup", "a blender on the counter", "paint being mixed"]}
     neg = {POUR_RE: ["a glass filled with water", "salmon fillets", "a downpour outside", "a dripless candle",
                      "an empty glass"],
            EAT_RE: ["creating ripples", "featuring a cup", "beneath the table", "meat on a plate", "repeatedly",
-                    "breathtaking", "neatly stacked", "rainy weather", "a bit of water", "a bird feeder"],
-           HEAT_RE: ["a wheat field", "a freezer door", "steaming coffee", "french fries"],
+                    "breathtaking", "neatly stacked", "rainy weather", "a bit of water", "a bird feeder",
+                    "a man pours a drink", "soft drinks", "flames consuming the log"],
+           HEAT_RE: ["a wheat field", "a freezer door", "steaming coffee", "french fries", "condensation on a glass"],
            MIX_RE: ["a mixture of colors", "a foam cup", "a milkshake"]}
     for rx, caps in pos.items():
         assert all(rx.search(c) for c in caps)
@@ -531,7 +533,7 @@ def test_caption_context_words_match_every_verb_form():
                        "squeezes", "trickled", "splashes", "fills", "filling", "topped up", "gets filled"],
              HEAT_RE: ["melts", "melted", "melting", "dissolves", "dissolving", "boils", "boiled", "froze", "freezing",
                        "simmering", "evaporates", "evaporated", "sizzled", "fried", "frying", "thawed"],
-             EAT_RE: ["eats", "ate", "eaten", "eating", "bites", "bitten", "biting", "drinks", "drank", "drinking",
+             EAT_RE: ["eats", "ate", "eaten", "eating", "bites", "bitten", "biting", "drank", "drinking",
                       "sips", "sipped", "sipping", "swallowed", "tasting", "fed", "feeding", "nibbles"],
              MIX_RE: ["mixes", "mixed", "mixing", "stirs", "stirred", "stirring", "whisks", "blended", "shakes",
                       "shook", "shaken", "shaking", "swirling", "foaming", "sloshes", "emulsifies", "agitating"]}

@@ -840,12 +840,15 @@ POUR_FORMS = (_forms("pour", "refill", "decant", "drip", "dribble", "trickle", "
               | {"fill", "fills", "filling", "empties", "emptied", "emptying", r"(?:being|gets|getting|got)\s+filled",
                  r"top(?:s|ped|ping)?\s+up"})
 # heating / phase change: the amount of a liquid (or ice) changes by physics the engine does not model -> Unknown
-HEAT_FORMS = _forms("melt", "dissolve", "boil", "simmer", "heat", "preheat", "thaw", "freeze", "evaporate", "condense",
-                    "sizzle", irregular=("froze", "fry", "fried", "frying", "condensation", "evaporation"))
+HEAT_FORMS = _forms("melt", "dissolve", "boil", "simmer", "heat", "preheat", "thaw", "freeze", "evaporate", "sizzle",
+                    irregular=("froze", "fry", "fried", "frying", "evaporation"))
+# ("condense / condensation" left out: droplets on a cold glass do not change the amount inside)
 # eating / drinking: food or liquid is consumed -> Unknown
-EAT_FORMS = _forms("eat", "bite", "chew", "drink", "sip", "swallow", "gulp", "slurp", "lick", "taste", "nibble",
-                   "munch", "devour", "consume", "feed", "suck", irregular=("ate", "eaten", "bitten", "drank", "fed"))
-# ("bit" left out: "a bit of water")
+EAT_FORMS = (_forms("eat", "bite", "chew", "drink", "sip", "swallow", "gulp", "slurp", "lick", "taste", "nibble",
+                    "munch", "devour", "feed", "suck", irregular=("ate", "eaten", "bitten", "drank", "fed"))
+             - {"drink", "drinks"})
+# left out: "bit" (a bit of water), "drink / drinks" (mostly the noun: "pours a drink", 17 train captions also had a
+# pouring word), "consume" (flames consuming); caption check of 12/06 (captions are model input, not labels)
 # mixing / agitating a liquid: the surface and level are not stable -> Unknown
 MIX_FORMS = (_forms("mix", "stir", "whisk", "blend", "shake", "swirl", "churn", "froth", "foam", "agitate", "slosh",
                     "emulsify", irregular=("shook", "shaken"))
