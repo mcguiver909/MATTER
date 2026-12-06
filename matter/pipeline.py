@@ -15,6 +15,7 @@ Geometry is handled on a half-resolution grid (point maps and flow share it).
 """
 from __future__ import annotations
 import pickle
+import re
 import time
 from pathlib import Path
 import numpy as np
@@ -768,23 +769,23 @@ def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, co
     span = (0.0, T / fps)
     # the caption says liquid is poured but no pour relation was found (source vessel or stream not tracked):
     # gradual changes of every liquid are admissible, only sudden ones remain candidates (agreed 12/06)
-    if any(w in cap for w in POUR_WORDS) and not any(r.kind == "pour" for o in objs for r in o.rels):
+    if POUR_RE.search(cap) and not any(r.kind == "pour" for o in objs for r in o.rels):
         for k in audited:
             if obj_of[k].material.startswith("liquid"):
                 obj_of[k].rels.append(Rel("pour_ctx", 0, span[0], span[1], 1.0))
     # ice may melt slowly within a few seconds: a gradual decrease is admissible, growth or a jump is not
-    if not any(w in cap for w in ("melt", "dissolv", "boil", "heat", "thaw", "freez")):
+    if not HEAT_RE.search(cap):
         for k in audited:
             if tracks[k]["prompt"] in ("ice cube", "ice", "ice cubes") and obj_of[k].material == "rigid":
                 obj_of[k].rels.append(Rel("melt", -1, span[0], span[1], 1.0))
     for k in audited:
         o, name = obj_of[k], tracks[k]["prompt"]
-        if any(w in cap for w in ("melt", "dissolv", "boil", "heat", "thaw", "freez")) and \
+        if HEAT_RE.search(cap) and \
                 (o.material.startswith("liquid") or name in ("ice cube", "ice")):
             o.unknown_context.append(span)
-        if any(w in cap for w in ("eat", "bite", "chew", "drink", "sip")) and (name in FOODS or o.material.startswith("liquid")):
+        if EAT_RE.search(cap) and (name in FOODS or o.material.startswith("liquid")):
             o.unknown_context.append(span)
-        if any(w in cap for w in ("mix", "stir", "whisk", "blend")) and o.material.startswith("liquid"):
+        if MIX_RE.search(cap) and o.material.startswith("liquid"):
             o.unknown_context.append(span)
     return log, cut_ref
 
@@ -799,13 +800,29 @@ def _noun_coverage(prompts: dict, tracks: list) -> float:
     return float(np.mean([n in seen for n in nouns]))
 
 
-POUR_WORDS = ("pour", "fill", "refill", "decant")
+# caption context words, matched as whole words (calibration review 12/06): plain substrings caught "filled"
+# (a glass filled with water: static liquid) and "creating / features / beneath / meat" for "eat", so most train
+# captions made their liquids pour_ctx or Unknown. Static "filled" is not pouring; "being filled" is.
+def _words(*forms):
+    return re.compile(r"\b(?:" + "|".join(forms) + r")\b")
+
+
+POUR_RE = _words("pour", "pours", "poured", "pouring", "fill", "fills", "filling", r"(?:being|gets|getting)\s+filled",
+                 "refill", "refills", "refilled", "refilling", "decant", "decants", "decanted", "decanting")
+HEAT_RE = _words("melt", "melts", "melted", "melting", "dissolve", "dissolves", "dissolved", "dissolving",
+                 "boil", "boils", "boiled", "boiling", "heat", "heats", "heated", "heating", "preheat", "preheated",
+                 "preheating", "thaw", "thaws", "thawed", "thawing", "freeze", "freezes", "freezing")
+EAT_RE = _words("eat", "eats", "eating", "eaten", "ate", "bite", "bites", "biting", "bitten", "chew", "chews", "chewed",
+                "chewing", "drink", "drinks", "drinking", "drank", "sip", "sips", "sipped", "sipping")
+MIX_RE = _words("mix", "mixes", "mixed", "mixing", "stir", "stirs", "stirred", "stirring", "whisk", "whisks", "whisked",
+                "whisking", "blend", "blends", "blended", "blending", "mixer", "mixers", "blender", "blenders")
+POUR_WORDS = POUR_RE                                  # kept name
 
 
 def _pour_miss_reason(row, rels, containers, stream, contents):
     """Why a caption that mentions pouring produced no pour relation (None when not applicable)."""
     cap = ((row.get("caption") if hasattr(row, "get") else row["caption"]) or "").lower()
-    if not any(w in cap for w in POUR_WORDS) or any(r.kind == "pour" for r in rels):
+    if not POUR_RE.search(cap) or any(r.kind == "pour" for r in rels):
         return None
     if len(containers) < 2:
         return "containers_lt2"

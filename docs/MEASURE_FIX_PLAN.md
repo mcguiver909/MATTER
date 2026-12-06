@@ -347,4 +347,6 @@ def _assign_container(liq_track, containers, contain_min=0.5):
 | 사다리 | 코드는 그대로 두고, 결과 표를 강체와 액체로 나눠 단계별 검사 가능 비율을 함께 낸다(R-mat·R-mat-obs는 관계를 쓰지 않아 기본 θ가 없는 용기 속 액체가 Unknown). |
 | 출력 | `thresholds_mat.csv`에 키별 창 수(`windows`) 추가. 06이 θ 키별 값과 V1·V2 null 크기를 출력(액체 Z 상한 확인용). |
 
-결정 순서: 이 규칙을 적은 뒤 06을 다시 돌린다. 캡션 단어 매칭을 고치면(측정 단계, 재측정 필요) 그 수정과 재측정이 06보다 먼저다.
+| 캡션 문맥 단어 (측정 단계, 재측정) | `pipeline.measure`의 붓기·열·먹기·섞기 단어를 부분 문자열 대신 **단어 단위 활용형**으로 매칭(`POUR_RE`, `HEAT_RE`, `EAT_RE`, `MIX_RE`). train 캡션 진단: "eat"이 1,416개 캡션에 걸렸으나 creating 796, featuring 211, features 196, beneath 107, meat 76 등 거의 모두 오탐(실제 drink 23). 붓기 532개 중 404개가 "filled"(담겨 있는 상태). 그냥 "filled"는 붓기가 아니고 "being / gets filled"만 붓기로 본다. fillet, downpour, wheat, freezer, mixture는 제외하고 mixer·blender는 섞기로 포함한다. SAM 프롬프트(`prompts.py`)의 단어 검사는 추출이 끝나 바꾸지 않는다. |
+
+결정 순서: 캡션 단어 수정 → 전체 재측정 → 이 규칙으로 06을 다시 돌린다. 캡션 단어 매칭을 고치면(측정 단계, 재측정 필요) 그 수정과 재측정이 06보다 먼저다.

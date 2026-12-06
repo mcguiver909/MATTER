@@ -497,3 +497,22 @@ def test_crossfit_folds_are_scene_disjoint_and_balanced():
     pos_scenes = df.assign(f=f)[df.y == 1].groupby("f").scene.nunique()
     assert pos_scenes.min() == pos_scenes.max() == 6
     assert (crossfit_folds(df, 5, seed=0) == f).all()
+
+
+def test_caption_context_words_match_whole_words_only():
+    """Calibration review (12/06): substring matching caught 'filled' (static liquid) as pouring and
+    'creating / features / beneath / meat' as eating, which made most train liquids pour_ctx or Unknown."""
+    from matter.pipeline import POUR_RE, HEAT_RE, EAT_RE, MIX_RE
+    pos = {POUR_RE: ["a man pours water", "water pouring into a cup", "the glass is being filled", "she fills the jug"],
+           EAT_RE: ["a boy eats an apple", "drinking coffee", "she takes a bite"],
+           HEAT_RE: ["butter melting in a pan", "boiling water", "a heated pan"],
+           MIX_RE: ["stirring soup", "a blender on the counter", "paint being mixed"]}
+    neg = {POUR_RE: ["a glass filled with water", "salmon fillets", "a downpour outside"],
+           EAT_RE: ["creating ripples", "featuring a cup", "beneath the table", "meat on a plate", "repeatedly",
+                    "breathtaking", "neatly stacked", "rainy weather"],
+           HEAT_RE: ["a wheat field", "a freezer door"],
+           MIX_RE: ["a mixture of colors"]}
+    for rx, caps in pos.items():
+        assert all(rx.search(c) for c in caps)
+    for rx, caps in neg.items():
+        assert not any(rx.search(c) for c in caps)
