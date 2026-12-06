@@ -326,7 +326,7 @@ def test_object_dropped_in_liquid_is_measured_with_insert_relation():
 
 
 def test_guard_helpers_v3():
-    from matter.measure.guards import fill_mask_gaps, solidity, rim_width, occluded_by_drop
+    from matter.measure.guards import fill_mask_gaps, solidity, rim_width
     a = np.zeros((20, 20), bool)
     a[5:15, 5:15] = True
     filled, f = fill_mask_gaps({0: a, 10: a}, [3, 5], max_gap=8)
@@ -337,9 +337,6 @@ def test_guard_helpers_v3():
     notch[10:15, 5:10] = False
     assert solidity(a) > 0.95 and solidity(notch) < 0.92
     assert rim_width(a, 5, 10) == 10
-    area = np.r_[np.full(10, 0.1), np.full(5, 0.05), np.full(10, 0.1)]
-    assert occluded_by_drop(area, 12, 4.0, True) and not occluded_by_drop(area, 12, 4.0, False)
-    assert not occluded_by_drop(area, 3, 4.0, True)
 
 
 def test_both_way_relations_widen_admissible_change():

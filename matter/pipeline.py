@@ -30,7 +30,7 @@ from .measure.interaction import detect_pour, detect_wipe, detect_cut
 from .measure.scale import frame_scale_series, common_mode_frames
 from .measure.guards import (touches_border, merge_duplicate_containers, union_masks, assign_container,
                              mask_aspect, box_fill, border_sides, fill_mask_gaps, solidity, rim_width,
-                             occluded_by_drop, LEVEL_REASONS)
+                             LEVEL_REASONS)
 from .engine.series import ObjSeries, Disc, Rel
 
 FOODS = {"apple", "orange", "lemon", "potato", "onion", "egg", "tomato", "carrot", "banana", "broccoli",
@@ -384,13 +384,9 @@ def measure(row, P: dict, cfg) -> dict:
                             trace_rigid.append((oname, int(S_idx[i]),
                                                 "edge:" + border_sides(tr["masks"].get(int(S_idx[i])), edge_px)))
                             continue
-                        own = mask_at(k, S_idx[i])
-                        if own is not None:                   # partly covered by a hand / object in front
-                            ring = cv2.dilate(own.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & ~own
-                            if occluded_by_drop(tr["area"], int(S_idx[i]), fps, bool((ring & union[i]).any()),
-                                                float(M.get("occlusion_area_drop", 0.8))):
-                                trace_rigid.append((oname, int(S_idx[i]), "occluded"))
-                                continue
+                        # partial occlusion: object points under a hand / object in front leave the visible mask
+                        # (keep_o below) and are dropped; < 6 left -> few_points (Unknown). No area rule: a held
+                        # or turning object loses area without being covered (pilot v3, P28 / ac3adc).
                         bgi = _propagate(bg0, P["flows"][first:i], G)
                         obi = _propagate(obj_px, P["flows"][first:i], G)
                         mi = mask_at(k, S_idx[i])

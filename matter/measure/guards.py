@@ -176,16 +176,3 @@ def rim_width(mask, top: int, height: int) -> float:
     w = [r.nonzero()[0] for r in band]
     w = [x.max() - x.min() + 1 for x in w if len(x)]
     return float(np.median(w)) if w else float("nan")
-
-
-def occluded_by_drop(area: np.ndarray, t: int, fps: float, contact: bool, drop: float = 0.8,
-                     win_s: float = 1.0) -> bool:
-    """Rigid object partly covered: its visible area fell below `drop` x its usual area (90th percentile over
-    ±win_s, so a long occlusion does not become the reference) AND it touches another mask (a hand or object
-    in front), so the visible part no longer stands for the object."""
-    if not contact:
-        return False
-    h = max(1, int(round(win_s * fps)))
-    w = area[max(0, t - h):t + h + 1]
-    w = w[w > 0]
-    return bool(len(w) >= 3 and area[t] < drop * np.percentile(w, 90))
