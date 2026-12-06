@@ -27,6 +27,7 @@ from matter.eval.metrics import (auroc, ap, operating_point, tpr_at_fpr_curve, u
 p = parser(__doc__)
 p.add_argument("--gt-events", default=None)
 p.add_argument("--no-bootstrap", action="store_true")
+p.add_argument("--fusion-tag", default="", help="'cf': fusion scores trained on cross-fitted VideoMAE features")
 a, cfg = setup(p)
 R = wd(cfg, "results")
 V_all = videos(cfg)
@@ -37,7 +38,8 @@ W_HN = float(((_te == "HN") | (_te == "HN_rest")).sum() / max((_te == "HN").sum(
 meta = V.set_index("video_id")
 rules = pd.read_pickle(R / "rule_scores.pkl")
 settings = pickle.load(open(R / "rule_events.pkl", "rb"))
-fus = {t: pd.read_pickle(R / f"fusion_scores_{t}.pkl") for t in ("e3", "e4") if (R / f"fusion_scores_{t}.pkl").exists()}
+FT = f"_{a.fusion_tag}" if a.fusion_tag else ""
+fus = {t: pd.read_pickle(R / f"fusion_scores_{t}{FT}.pkl") for t in ("e3", "e4") if (R / f"fusion_scores_{t}{FT}.pkl").exists()}
 test_all = V[V.split == "test"].video_id.tolist()
 cnval = V[(V.split == "val") & (V.subset == "CN")].video_id.tolist()
 NB = 0 if a.no_bootstrap else cfg["eval"]["bootstrap"]
@@ -212,7 +214,7 @@ if a.gt_events:
                                          video_rate=float(np.mean([n > 0 for n in n_ev])) if n_ev else np.nan)
     out["events"] = e5
 
-json.dump(out, open(R / "test_report.json", "w"), indent=2, default=float)
+json.dump(out, open(R / f"test_report{FT}.json", "w"), indent=2, default=float)
 for key, r in report.items():
     print(f"\n== {key}  {r['set']}")
     print(pd.DataFrame(r["models"]).T.round(3).to_string())

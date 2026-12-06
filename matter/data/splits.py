@@ -80,3 +80,20 @@ def cap_subsets(v: pd.DataFrame, caps: dict | None, seed: int = 0, keep_filename
 def cap_hn(v: pd.DataFrame, n_max: int | None, seed: int = 0, keep_filenames: set[str] | None = None) -> pd.DataFrame:
     """HN-only shortcut of cap_subsets."""
     return cap_subsets(v, {"HN": n_max} if n_max else None, seed, keep_filenames)
+
+
+def crossfit_folds(df: pd.DataFrame, n_folds: int = 5, seed: int = 0, pos_col: str = "y") -> pd.Series:
+    """Scene-level folds over the given (train) rows for cross-fitted features (code review 12/06, item 2).
+
+    Every video of a scene gets the same fold. Scenes with any positive and the rest are shuffled separately and
+    dealt round-robin, so each fold holds about the same number of positive scenes. -> fold per row (df index)."""
+    rng = np.random.default_rng(seed)
+    pos = df.groupby("scene")[pos_col].max()
+    fold, k = {}, 0
+    for has_pos in (True, False):
+        scenes = np.array(sorted(pos.index[(pos > 0) == has_pos]), dtype=object)
+        rng.shuffle(scenes)
+        for sc in scenes:
+            fold[sc] = k % n_folds
+            k += 1
+    return df["scene"].map(fold).astype(int)

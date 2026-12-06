@@ -405,3 +405,23 @@ def test_resolve_equals_filter_then_merge_at_every_tau():
         for tau in (0.0, 0.2, 0.5, 0.8, 1.0):
             ok = [x for x in E if x.C >= tau and np.isfinite(x.Z)]
             assert key(trusted(M, tau)) == key(merge(ok, 0.25)), (trial, tau)
+
+
+def test_crossfit_folds_are_scene_disjoint_and_balanced():
+    """Code review item 2: cross-fitted VideoMAE features. Every train video in exactly one fold, all videos of a
+    scene in the same fold, positive scenes spread evenly, same folds on every call (09 and 09b must agree)."""
+    import pandas as pd
+    from matter.data.splits import crossfit_folds
+    rng = np.random.default_rng(1)
+    rows = []
+    for s in range(120):
+        pos = s < 30
+        for j in range(int(rng.integers(1, 6))):
+            rows.append(dict(video_id=f"s{s}_{j}", scene=f"s{s}", y=int(pos and j == 0)))
+    df = pd.DataFrame(rows)
+    f = crossfit_folds(df, 5, seed=0)
+    assert set(f) == set(range(5)) and len(f) == len(df)
+    assert (df.assign(f=f).groupby("scene").f.nunique() == 1).all()
+    pos_scenes = df.assign(f=f)[df.y == 1].groupby("f").scene.nunique()
+    assert pos_scenes.min() == pos_scenes.max() == 6
+    assert (crossfit_folds(df, 5, seed=0) == f).all()

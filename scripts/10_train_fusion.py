@@ -4,6 +4,7 @@ All models share F and differ only in the auxiliary vector (plan §4.4, §5.1):
   M4 ablations (plan §5.3): -mat, -I, -V6, -Unknown, -cam (feature variants) and -focal (BCE loss)
   --sizes: classifier-size check (projection, hidden) ∈ {(32,128), (64,256), (128,256)} on M4
   --task e4: same models on E4 labels with the E4 VideoMAE features ((P + HN) vs CN)
+  --vfeat-tag cf: cross-fitted train features (09 --fold k, 09b), so the auxiliary vector is not ignored
 """
 import numpy as np
 import pandas as pd
@@ -14,10 +15,12 @@ p = parser(__doc__)
 p.add_argument("--task", default="e3", choices=["e3", "e4"])
 p.add_argument("--models", default="all", help="comma list or 'all' / 'required' (M0, M4, M0+Raw-q+)")
 p.add_argument("--sizes", action="store_true")
+p.add_argument("--vfeat-tag", default="", help="'cf': cross-fitted train features (09 --fold, 09b); output gets _cf")
 a, cfg = setup(p)
 V = videos(cfg)
 V = V[V.subset.isin(EVAL_SUBSETS)]
-fv = np.load(wd(cfg, "features") / f"videomae_{a.task}.npz", allow_pickle=True)
+TAG = f"_{a.vfeat_tag}" if a.vfeat_tag else ""
+fv = np.load(wd(cfg, "features") / f"videomae_{a.task}{TAG}.npz", allow_pickle=True)
 fr = np.load(wd(cfg, "features") / "rule_features.npz", allow_pickle=True)
 vi = {k: i for i, k in enumerate(fv["ids"])}
 ri = {k: i for i, k in enumerate(fr["ids"])}
@@ -52,4 +55,4 @@ for name, key, size in runs:
         for split, d, lg in (("val", X["val"], lv), ("test", X["test"], lt)):
             rows += [dict(video_id=v, model=name, seed=seed, split=split, score=float(s)) for v, s in zip(d.video_id, lg)]
         print(f"{name} seed {seed}: val AUROC {best:.4f}", flush=True)
-pd.DataFrame(rows).to_pickle(wd(cfg, "results") / f"fusion_scores_{a.task}.pkl")
+pd.DataFrame(rows).to_pickle(wd(cfg, "results") / f"fusion_scores_{a.task}{TAG}.pkl")

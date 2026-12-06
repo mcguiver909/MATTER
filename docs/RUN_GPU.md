@@ -246,8 +246,18 @@ CUDA_VISIBLE_DEVICES=0 python scripts/09_train_videomae.py $S --task e3 > work/v
 CUDA_VISIBLE_DEVICES=1 python scripts/09_train_videomae.py $S --task e4 > work/vmae_e4.log 2>&1 &
 ```
 
-융합 모델 (3 seeds):
+**교차 특징 (code review 12/06, M4 대 M0 공정 비교):** e3 전체 모델이 끝난 뒤, train을 장면 단위 5조각으로 나눠
+조각마다 "그 조각을 안 본 모델"로 그 조각의 특징을 뽑는다. GPU 4장이면 0~3을 먼저, 끝나는 대로 4를 띄운다.
 ```bash
+for k in 0 1 2 3; do CUDA_VISIBLE_DEVICES=$k nohup python scripts/09_train_videomae.py $S --task e3 --fold $k > work/vmae_e3_fold$k.log 2>&1 & done
+CUDA_VISIBLE_DEVICES=0 nohup python scripts/09_train_videomae.py $S --task e3 --fold 4 > work/vmae_e3_fold4.log 2>&1 &   # 0번이 끝난 뒤
+python scripts/09b_crossfit_features.py $S --task e3          # 다섯 조각을 합쳐 videomae_e3_cf.npz
+```
+
+융합 모델 (3 seeds). 교차 특징이 있으면 **그것이 메인**(`--vfeat-tag cf`)이고, 전체 모델 특징은 비교용으로 같이 낸다
+(테스트 전에 정해 둔 것: 11도 `--fusion-tag cf`가 메인 보고서):
+```bash
+python scripts/10_train_fusion.py $S --vfeat-tag cf           # 메인 (교차 특징)
 python scripts/10_train_fusion.py $S --models required     # 급할 때: M0, M4 등 필수만
 python scripts/10_train_fusion.py $S                       # 시간 되면 전부 (절제 포함)
 python scripts/10_train_fusion.py $S --task e4             # e4 VideoMAE 끝났으면

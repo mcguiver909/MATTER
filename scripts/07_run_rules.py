@@ -59,7 +59,7 @@ for name, fams in engines.items():
                                                  [res[v]["score"] for v in cnval.video_id]), cfg["engine"]["target_fpr_cn"])
         ev_all = [e for v in V.video_id for e in res[v]["events"]]
         tr_ev = trusted(ev_all, tc)
-        chosen[label] = dict(family=fam, tau_c=tc, tau_video=tau_v, val_auroc=auc, z_tie_rate=z_tie_rate(ev_all, TH[fam]),
+        chosen[label] = dict(family=fam, tau_c=tc, tau_video=tau_v, val_auroc=auc, z_tie_rate=z_tie_rate(tr_ev, TH[fam]),
                              # existence events share one Z per (material, kind) -> many ties in the max-Z score
                              discrete_share=float(np.mean([e.source == "discrete" for e in tr_ev])) if tr_ev else 0.0)
         for v in V.video_id:

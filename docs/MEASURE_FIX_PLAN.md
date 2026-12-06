@@ -326,5 +326,7 @@ def _assign_container(liq_track, containers, contain_min=0.5):
 | E5 정밀도 범위 | `11_evaluate.py` | test CN·HN 영상의 오탐(영상당 사건 수, 오탐 영상 비율) 별도 보고 | 아니요 |
 | 존재 사건 Z 동점 | `07_run_rules.py` | `discrete_share` (신뢰 사건 중 존재 사건 비율) 기록 | 아니요 |
 | transformers 버전 | `requirements.txt` | 서버 버전 `==5.23.0` 고정 | — |
+| 융합 분류기의 train 특징 (재검수) | `09_train_videomae.py --fold`, `09b_crossfit_features.py`, `10 --vfeat-tag cf`, `11 --fusion-tag cf` | train 영상 특징을 그 영상을 안 본 fold 모델(장면 단위 5-fold, 양성 장면 균등)에서 뽑음. val·test는 전체 모델. 교차 특징이 있으면 메인, 기존 특징은 비교용 | 아니요 |
+| z_tie_rate 기준 (재검수) | `07_run_rules.py` | `trusted()`를 거친 사건으로 계산 (영상 점수와 같은 기준) | 아니요 |
 
 고치지 않은 것: 프롬프트 중복 제거의 부분 문자열 문제(teapot→tea 등)는 추출이 끝나 SAM 재실행 없이는 바꿀 수 없어 보고서 한계로 둔다. 보정(겹치지 않는 창)과 판정(겹치는 창)의 조건 차이는 θ를 보수적으로 만드는 방향이라 유지하고, α는 "보정 창 기준"으로 적는다.

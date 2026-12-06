@@ -80,6 +80,14 @@ def videos(cfg) -> pd.DataFrame:
     return apply_protocol(V, cfg.get("protocol"))
 
 
+def vmae_labeled(cfg, task: str) -> pd.DataFrame:
+    """P / HN / CN videos with a file and the VideoMAE label y of `task` (e3: P vs rest, e4: P + HN vs CN)."""
+    V = videos(cfg)
+    lab = V[(V.video_path.fillna("") != "") & V.subset.isin(["P", "HN", "CN"])]
+    y = (lab.subset == "P") if task == "e3" else lab.subset.isin(["P", "HN"])
+    return lab.assign(y=y.astype(int))
+
+
 def series_path(cfg, video_id: str, folder: str = "series") -> Path:
     return work_dir(cfg, folder) / f"{video_id}.pkl"
 
