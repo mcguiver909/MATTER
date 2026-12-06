@@ -25,11 +25,12 @@ from .perception.sam3_tracker import to_tracks
 from .perception.linking import link_tracks, endpoint_crops
 from .measure.existence import detect_transitions, occlusion_flags, present_runs
 from .measure.rigid import rigid_quantity
-from .measure.liquid import fill_level
+from .measure.liquid import container_geometry, liquid_surface_row
 from .measure.interaction import detect_pour, detect_wipe, detect_cut
 from .measure.scale import frame_scale_series, common_mode_frames
 from .measure.guards import (touches_border, merge_duplicate_containers, union_masks, assign_container,
-                             mask_aspect, box_fill, border_sides, LEVEL_REASONS)
+                             mask_aspect, box_fill, border_sides, fill_mask_gaps, solidity, rim_width,
+                             occluded_by_drop, LEVEL_REASONS)
 from .engine.series import ObjSeries, Disc, Rel
 
 FOODS = {"apple", "orange", "lemon", "potato", "onion", "egg", "tomato", "carrot", "banana", "broccoli",
@@ -234,6 +235,7 @@ def measure(row, P: dict, cfg) -> dict:
     M = cfg["measure"]
     rng = np.random.default_rng(M["seed"])
     fps, T = P["fps"], P["n_native"]
+    import cv2
     tracks = P["tracks"] if "tracks" in P else _legacy_tracks(P, cfg)
     prompts = P["prompts"]
     G = tuple(P.get("geo_shape") or P["points"][0].shape[:2])
@@ -294,6 +296,8 @@ def measure(row, P: dict, cfg) -> dict:
     level_reasons = {r: 0 for r in LEVEL_REASONS}
     # per-frame reasons, record only (no effect on values): (object, native frame, reason) for failure views
     trace_rigid, trace_level = [], []
+    n_gap_filled = n_level_rel_only = 0
+    pending_rels: dict = {}
 
     # ---------------- per-object series
     objs, track_ok, occl_ratio, flicker = [], [], [], 0
@@ -380,6 +384,13 @@ def measure(row, P: dict, cfg) -> dict:
                             trace_rigid.append((oname, int(S_idx[i]),
                                                 "edge:" + border_sides(tr["masks"].get(int(S_idx[i])), edge_px)))
                             continue
+                        own = mask_at(k, S_idx[i])
+                        if own is not None:                   # partly covered by a hand / object in front
+                            ring = cv2.dilate(own.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & ~own
+                            if occluded_by_drop(tr["area"], int(S_idx[i]), fps, bool((ring & union[i]).any()),
+                                                float(M.get("occlusion_area_drop", 0.8))):
+                                trace_rigid.append((oname, int(S_idx[i]), "occluded"))
+                                continue
                         bgi = _propagate(bg0, P["flows"][first:i], G)
                         obi = _propagate(obj_px, P["flows"][first:i], G)
                         mi = mask_at(k, S_idx[i])
@@ -431,63 +442,129 @@ def measure(row, P: dict, cfg) -> dict:
                         c_meas[i] = float(P["valid"][i][m].mean())
             else:
                 group = set(cont_groups[cont])
-                cnat = cmerged[cont]                     # merged container masks at tracker resolution
-                # usual height/width of this container (aspect, robust to the camera moving closer / away)
-                h_ok = [mask_aspect(m) for m in cnat.values() if m is not None and m.any()
+                # v3 rules (agreed 12/06, docs/MEASURE_FIX_PLAN.md): short container-track gaps filled from the
+                # neighbouring frames; rim not visible -> Unknown; bottom cut -> direction from the rim-to-surface
+                # distance; looking down into the container -> 3D surface area (sudden change only); objects
+                # dropped into the liquid -> measured, with an 'insert' relation; no liquid mask -> Unknown
+                gap_n = max(1, int(round(float(M.get("container_gap_s", 1.0)) * fps)))
+                cnat, filled = fill_mask_gaps(cmerged[cont], [int(t) for t in S_idx], gap_n,
+                                              float(M.get("container_gap_iou", 0.7)))
+                n_gap_filled += len(filled)
+                h_ok = [mask_aspect(m) for m in cmerged[cont].values() if m is not None and m.any()
                         and not touches_border(m, edge_px)]
                 h_ref = float(np.median(h_ok)) if h_ok else np.nan
                 h_min = float(M.get("container_height_min_ratio", 0.85))
-                inserts = [j for j in range(len(tracks)) if j != k and j not in group
-                           and tracks[j]["prompt"] != STREAM_PROMPT and material.get(j) != "liquid"]
-                seen = False                             # liquid already seen inside this container
+                td_gap = float(M.get("topdown_gap", 0.2))
+                others = [j for j in range(len(tracks)) if j != k and j not in group
+                          and tracks[j]["prompt"] != STREAM_PROMPT and material.get(j) != "liquid"]
+                front = [j for j in others if tracks[j]["prompt"] in TOOL_PROMPTS or tracks[j]["prompt"] in CONTAINERS]
+                dropped_in = [j for j in others if j not in front]
+                side, topv = {}, {}
+                ins_flag = np.zeros(len(S_idx), bool)
+
+                def why(i, t, r):
+                    level_reasons[r.split(":")[0]] += 1
+                    trace_level.append((oname, int(t), r))
+
                 for i, t in enumerate(S_idx):
                     cn = cnat.get(int(t))
                     if cn is None or not cn.any():
-                        level_reasons["no_container"] += 1
-                        trace_level.append((oname, int(t), "no_container"))
+                        why(i, t, "no_container")
                         continue
-                    if touches_border(cn, edge_px):
-                        level_reasons["edge"] += 1       # F3
-                        trace_level.append((oname, int(t), "edge:" + border_sides(cn, edge_px)))
+                    sides = border_sides(cn, edge_px)
+                    if "T" in sides:
+                        why(i, t, "edge:" + sides)               # rim not visible
                         continue
-                    if np.isfinite(h_ref) and mask_aspect(cn) < h_min * h_ref:
-                        level_reasons["truncated"] += 1  # F4: upper part hidden -> H and h/H would be wrong
-                        trace_level.append((oname, int(t), "truncated"))
+                    if "B" in sides and ("L" in sides or "R" in sides):
+                        why(i, t, "edge:" + sides)               # bottom and width both cut
+                        continue
+                    if not sides and np.isfinite(h_ref) and mask_aspect(cn) < h_min * h_ref:
+                        why(i, t, "truncated")                   # an end is hidden; cannot tell which
                         continue
                     cm, lm = _resize(cn, G).astype(bool), mask_at(k, t)
                     sm = None
                     for s_ in stream_k:
                         x = mask_at(s_, t)
                         sm = x if sm is None else (sm | x if x is not None else sm)
-                    # another object over the container below the rim: in front of it (occluded) or inside it
-                    # (excluded volume) -> U^Q = 0
                     ys_c = np.nonzero(cm.any(1))[0]
+                    if not len(ys_c):
+                        why(i, t, "no_container")
+                        continue
+                    c_top, c_bot = int(ys_c.min()), int(ys_c.max())
+                    Hc = c_bot - c_top + 1
                     inside = np.zeros_like(cm)
-                    if len(ys_c):
-                        inside[ys_c.min() + max(1, (ys_c.max() - ys_c.min()) // 8):] = True
+                    inside[c_top + max(1, Hc // 8):] = True
                     inside &= cm
-                    hit = [j for j in inserts if (mask_at(j, t) is not None)
-                           and (mask_at(j, t) & inside).sum() > 0.02 * max(inside.sum(), 1)]
-                    if hit:
-                        front = any(tracks[j]["prompt"] in TOOL_PROMPTS or tracks[j]["prompt"] in CONTAINERS
-                                    for j in hit)
-                        level_reasons["occluded" if front else "inserted"] += 1
-                        trace_level.append((oname, int(t), ("occluded:" if front else "inserted:")
-                                            + ",".join(tracks[j]["prompt"] for j in hit)))
+                    lim = 0.02 * max(inside.sum(), 1)
+                    fr = [j for j in front if mask_at(j, t) is not None and (mask_at(j, t) & inside).sum() > lim]
+                    if fr:
+                        why(i, t, "occluded:" + ",".join(tracks[j]["prompt"] for j in fr))
                         continue
-                    has_liq = lm is not None and bool((lm & box_fill(cm)).any())
-                    if not has_liq and seen:
-                        # F2-b: the liquid was seen in this container before and its mask is missing now —
-                        # a segmentation miss, not an empty container (GAUGE: missing stays missing)
-                        level_reasons["liquid_missing"] += 1
-                        trace_level.append((oname, int(t), "liquid_missing"))
+                    ins = [j for j in dropped_in if mask_at(j, t) is not None and (mask_at(j, t) & inside).sum() > lim]
+                    ins_flag[i] = bool(ins)
+                    liq = (lm & box_fill(cm)) if lm is not None else None
+                    if liq is None or not liq.any():
+                        why(i, t, "liquid_missing")              # SAM found no liquid here: empty or missed
                         continue
-                    lv = fill_level(cm, lm if lm is not None else np.zeros(G, bool), sm, M["tilt_max_deg"])
-                    level_reasons[lv["reason"] if lv["reason"] in level_reasons else "few_columns"] += 1
-                    trace_level.append((oname, int(t), lv["reason"] + (f":{lv['q']:.2f}" if lv["valid"] else "")))
-                    if lv["valid"]:
-                        q[i], c_meas[i] = lv["q"], lv["col_frac"] if lv["reason"] == "ok" else 1.0
-                    seen |= has_liq
+                    l_bot = int(np.nonzero(liq.any(1))[0].max())
+                    if (c_bot - l_bot) > td_gap * Hc:
+                        # the liquid ends well above the container bottom: we see its surface from above (or
+                        # through the opening), not the liquid column, so rows say nothing about the level
+                        topv[i] = (surface_area_3d(P["points"][i], liq & P["valid"][i]),
+                                   float(P["valid"][i][liq].mean()))
+                        why(i, t, "topdown")
+                        continue
+                    if not sides and solidity(cm) >= float(M.get("tilt_min_solidity", 0.92)):
+                        g = container_geometry(cm)              # tilt only from an unoccluded, uncut mask
+                        if g is not None and g["tilt_reliable"] and g["tilt"] > M["tilt_max_deg"]:
+                            why(i, t, "tilted")
+                            continue
+                    sr = liquid_surface_row(cm, lm, sm, c_top)
+                    if sr is None:
+                        why(i, t, "few_columns")
+                        continue
+                    row_s, colfrac = sr
+                    wr = rim_width(cm, c_top, Hc)
+                    if "B" in sides:                             # bottom cut: rim-to-surface distance / rim width
+                        if not np.isfinite(wr) or wr < 3:
+                            why(i, t, "few_columns")
+                            continue
+                        side[i] = ("rel", (row_s - c_top) / wr, colfrac)
+                        why(i, t, "rel:" + sides)
+                    else:                                        # rim and bottom visible (a side cut keeps H)
+                        side[i] = ("abs", float(np.clip((c_bot - row_s) / Hc, 0, 1)), colfrac,
+                                   Hc / wr if np.isfinite(wr) and wr > 0 else np.nan)
+                        why(i, t, "ok" + (":" + sides if sides else "") + f":{side[i][1]:.2f}")
+                if len(topv) > len(side):
+                    series_mat = "liquid_surface"                # mostly seen from above: 3D surface area
+                    for i, (a3, c) in topv.items():
+                        q[i], c_meas[i] = a3, c
+                    level_reasons["other_view"] += len(side)
+                else:
+                    level_reasons["other_view"] += len(topv)
+                    asp = [v[3] for v in side.values() if v[0] == "abs" and np.isfinite(v[3])]
+                    a_ref = float(np.median(asp)) if asp else np.nan
+                    rels = [v[1] for v in side.values() if v[0] == "rel"]
+                    if rels and not np.isfinite(a_ref):          # never fully visible: scale unknown, direction kept
+                        a_ref, c_rel = max(1.0, float(np.nanmax(rels)) * 1.05), 0.6
+                        n_level_rel_only += 1
+                    else:
+                        c_rel = 0.8
+                    for i, v in side.items():
+                        if v[0] == "abs":
+                            q[i], c_meas[i] = v[1], v[2]
+                        else:
+                            q[i], c_meas[i] = 1.0 - v[1] / a_ref, c_rel * v[2]
+                # objects dropped into the liquid (ice, a spoon): the level may rise or fall while they are in
+                spans, on = [], None
+                for i, f_ in enumerate(ins_flag):
+                    if f_ and on is None:
+                        on = i
+                    if (not f_ or i == len(ins_flag) - 1) and on is not None:
+                        e = i if f_ else i - 1
+                        spans.append((float(ts[on]), float(ts[e]) + 1.0 / max(fps, 1e-6)))
+                        on = None
+                pending_rels[k] = [Rel("insert", 0, a_, b_, 1.0) for a_, b_ in spans]
         else:
             c_meas = present.astype(np.float32)             # existence-only materials
 
@@ -497,6 +574,7 @@ def measure(row, P: dict, cfg) -> dict:
         track_ok.append(float(present_native.mean()))
         o = ObjSeries(row["video_id"], f"{tr['prompt']}#{tr['obj_id']}", series_mat, ts, q, area, present,
                       c_trk, c_meas, disc, alt={"nocam": q_nocam} if series_mat == "rigid" else {})
+        o.rels += pending_rels.pop(k, [])
         objs.append(o)
         obj_of[k] = o
 
@@ -559,6 +637,7 @@ def measure(row, P: dict, cfg) -> dict:
                  level_reasons=dict(level_reasons), containers_merged=int(len(cont_rep) - len(cont_groups)),
                  pour_miss=inter_diag.get("pour_miss"), generic_excluded=generic_excluded,
                  caption_noun_coverage=_noun_coverage(prompts, tracks),
+                 container_gap_filled=int(n_gap_filled), level_rel_only=int(n_level_rel_only),
                  trace=dict(rigid=trace_rigid, level=trace_level))
     return dict(objs=objs, stats=stats, duration=float(T / fps), relations=rel_log, cut_v6_reference=cut_ref,
                 counts={k: (v[0].astype(np.int16), v[1]) for k, v in count_series.items()},
@@ -691,6 +770,17 @@ def interactions(row, tracks, prompts, objs, audited, obj_of, P, cfg, T, fps, co
     cap = (row.get("caption") if hasattr(row, "get") else row["caption"]) or ""
     cap = cap.lower()
     span = (0.0, T / fps)
+    # the caption says liquid is poured but no pour relation was found (source vessel or stream not tracked):
+    # gradual changes of every liquid are admissible, only sudden ones remain candidates (agreed 12/06)
+    if any(w in cap for w in POUR_WORDS) and not any(r.kind == "pour" for o in objs for r in o.rels):
+        for k in audited:
+            if obj_of[k].material.startswith("liquid"):
+                obj_of[k].rels.append(Rel("pour_ctx", 0, span[0], span[1], 1.0))
+    # ice may melt slowly within a few seconds: a gradual decrease is admissible, growth or a jump is not
+    if not any(w in cap for w in ("melt", "dissolv", "boil", "heat", "thaw", "freez")):
+        for k in audited:
+            if tracks[k]["prompt"] in ("ice cube", "ice", "ice cubes") and obj_of[k].material == "rigid":
+                obj_of[k].rels.append(Rel("melt", -1, span[0], span[1], 1.0))
     for k in audited:
         o, name = obj_of[k], tracks[k]["prompt"]
         if any(w in cap for w in ("melt", "dissolv", "boil", "heat", "thaw", "freez")) and \

@@ -105,15 +105,16 @@ def test_missing_liquid_mask_is_unknown_not_empty():
     assert out["stats"]["level_reasons"]["liquid_missing"] >= 1
 
 
-def test_empty_cup_before_liquid_appears_is_valid():
-    """Before any liquid is seen, an empty cup is a real level of 0 (e.g. before pouring)."""
+def test_no_liquid_mask_is_unknown_even_before_liquid_appears():
+    """v3 (12/06): a missing liquid mask is never read as an empty container (SAM may simply have missed it)."""
     P = fake_P(True)
     for t in range(0, 30):
         P["sam"]["water"].pop(t, None)
     out = measure(ROW, P, CFG)
-    lr = out["stats"]["level_reasons"]
-    assert lr["empty"] == 0 or lr["liquid_missing"] == 0             # early frames are not called "missing"
-    assert lr["liquid_missing"] == 0
+    wq = _water(out)
+    early = wq.t < 1.0
+    assert early.any() and np.all(~np.isfinite(wq.q[early]))
+    assert out["stats"]["level_reasons"]["empty"] == 0 and out["stats"]["level_reasons"]["liquid_missing"] >= 1
 
 
 def test_duplicate_cup_tracks_are_merged_and_level_measured():
@@ -128,15 +129,45 @@ def test_duplicate_cup_tracks_are_merged_and_level_measured():
     assert len(q) >= 0.8 * len(wq.q) and q[-1] > q[0] + 0.3
 
 
-def test_container_at_frame_border_gives_unknown_level():
-    """F3: a cup cut by the frame border has a wrong height -> no level."""
+def test_container_rim_cut_gives_unknown_level():
+    """Rim (top) cut by the frame border: no level at all."""
     P = fake_P(True)
     for t in range(T):
-        P["sam"]["cup"][t] = frame_entry([m(18, h, 12, 24)])           # bottom touches the border
-        P["sam"]["water"][t] = frame_entry([m(24, h, 12, 24)])
+        P["sam"]["cup"][t] = frame_entry([m(0, 29, 12, 24)])
+        P["sam"]["water"][t] = frame_entry([m(20, 29, 12, 24)])
     out = measure(ROW, P, CFG)
     assert not np.isfinite(_water(out).q).any()
     assert out["stats"]["level_reasons"]["edge"] > 0
+
+
+def test_container_bottom_cut_measures_direction_from_rim():
+    """Bottom cut by the frame border, rim and surface visible: the level is read from the rim-to-surface
+    distance (direction kept); the water rising is still seen as a rise."""
+    P = fake_P(False)
+    for t in range(T):
+        top = 26 - int(10 * t / (T - 1))                               # surface rises
+        P["sam"]["cup"][t] = frame_entry([m(14, h, 12, 24)])           # bottom cut
+        P["sam"]["water"][t] = frame_entry([m(top, h, 12, 24)])
+    out = measure(ROW, P, CFG)
+    q = _water(out).q
+    f = np.isfinite(q)
+    assert f.sum() >= 0.8 * len(q)
+    assert np.all(np.diff(q[f]) >= -1e-6) and q[f][-1] > q[f][0] + 0.2
+    assert out["stats"]["level_reasons"]["rel"] > 0 and out["stats"]["level_rel_only"] == 1
+
+
+def test_bottom_cut_frames_use_aspect_from_full_frames():
+    """Some frames fully visible, some bottom-cut: the cut frames are scaled with the container's usual
+    height/width, so a constant level reads about the same in both."""
+    P = fake_P(False)
+    for t in range(45, 60):                                # cup and water shifted down 1 row: bottom cut
+        P["sam"]["cup"][t] = frame_entry([m(19, h, 12, 24)])
+        P["sam"]["water"][t] = frame_entry([m(28, h, 12, 24)])
+    out = measure(ROW, P, CFG)
+    wq = _water(out)
+    cut = (wq.t >= 45 / 30) & (wq.t < 60 / 30)
+    assert np.isfinite(wq.q[cut]).all() and np.isfinite(wq.q[~cut]).any()
+    assert abs(np.nanmedian(wq.q[cut]) - np.nanmedian(wq.q[~cut])) < 0.12
 
 
 def test_hidden_container_top_gives_unknown_level():
@@ -251,3 +282,74 @@ def test_container_zoom_is_not_truncation():
     zoom = (wq.t >= 45 / 30) & (wq.t < 60 / 30)
     assert np.isfinite(wq.q[zoom]).all()
     assert out["stats"]["level_reasons"]["truncated"] == 0
+
+
+# ------------------------------------------------------------------ v3 rules (12/06)
+def test_short_container_gap_filled_long_gap_unknown():
+    P = fake_P(False)
+    for t in range(40, 52):                                            # 0.4 s gap
+        P["sam"]["cup"].pop(t, None)
+    out = measure(ROW, P, CFG)
+    wq = _water(out)
+    gap = (wq.t >= 40 / 30) & (wq.t < 52 / 30)
+    assert np.isfinite(wq.q[gap]).all() and out["stats"]["container_gap_filled"] > 0
+    P = fake_P(False)
+    for t in range(15, 75):                                            # 2 s gap
+        P["sam"]["cup"].pop(t, None)
+    wq = _water(measure(ROW, P, CFG))
+    gap = (wq.t >= 0.6) & (wq.t < 2.4)
+    assert np.all(~np.isfinite(wq.q[gap]))
+
+
+def test_looking_down_into_container_uses_surface_area():
+    """The liquid ends far above the container bottom (we look down at its surface): rows say nothing about
+    the level, so the series becomes the 3D surface area (sudden change only)."""
+    P = fake_P(False)
+    for t in range(T):
+        P["sam"]["cup"][t] = frame_entry([m(8, 29, 6, 30)])
+        P["sam"]["water"][t] = frame_entry([m(10, 18, 10, 26)])
+    out = measure(ROW, P, CFG)
+    w = _water(out)
+    assert w.material == "liquid_surface" and np.isfinite(w.q).sum() >= 0.8 * len(w.q)
+    assert out["stats"]["level_reasons"]["topdown"] > 0
+
+
+def test_object_dropped_in_liquid_is_measured_with_insert_relation():
+    P = fake_P(False)
+    P["sam"]["ice cube"] = {t: frame_entry([m(25, 28, 15, 18)]) for t in range(30, 60)}
+    out = measure(ROW, P, CFG)
+    w = _water(out)
+    inside = (w.t >= 1.0) & (w.t < 2.0)
+    assert np.isfinite(w.q[inside]).all()
+    assert any(r.kind == "insert" for r in w.rels)
+    assert out["stats"]["level_reasons"]["inserted"] == 0
+
+
+def test_guard_helpers_v3():
+    from matter.measure.guards import fill_mask_gaps, solidity, rim_width, occluded_by_drop
+    a = np.zeros((20, 20), bool)
+    a[5:15, 5:15] = True
+    filled, f = fill_mask_gaps({0: a, 10: a}, [3, 5], max_gap=8)
+    assert f == {3, 5}
+    filled, f = fill_mask_gaps({0: a, 10: np.roll(a, 8, 1)}, [5], max_gap=8)
+    assert f == set()                                                  # container moved -> not filled
+    notch = a.copy()
+    notch[10:15, 5:10] = False
+    assert solidity(a) > 0.95 and solidity(notch) < 0.92
+    assert rim_width(a, 5, 10) == 10
+    area = np.r_[np.full(10, 0.1), np.full(5, 0.05), np.full(10, 0.1)]
+    assert occluded_by_drop(area, 12, 4.0, True) and not occluded_by_drop(area, 12, 4.0, False)
+    assert not occluded_by_drop(area, 3, 4.0, True)
+
+
+def test_both_way_relations_widen_admissible_change():
+    from matter.engine.core import Thresholds, admissible
+    from matter.engine.series import ObjSeries, Rel
+    t = np.arange(0, 3, 0.25)
+    q = np.full(len(t), 0.5, np.float32)
+    s = ObjSeries("v", "water#1", "liquid", t, q, np.ones_like(q), np.ones(len(t), bool), np.ones_like(q),
+                  np.ones_like(q), rels=[Rel("pour_ctx", 0, 0.0, 3.0, 1.0)])
+    th = Thresholds(theta={("liquid", "level", 1.0): 0.05}, kappa={("liquid", "level", "pour_ctx"): 0.1})
+    l, u = admissible(th, s, 0.0, 1.0, True, "level")
+    assert l < -0.05 and u > 0.05                                      # gradual change either way
+    assert admissible(th, s, 0.0, 1.0, False, "level") == (-0.05, 0.05)

@@ -74,6 +74,12 @@ measure:
   container_merge_iou: 0.6                    # F2: tracks of one container (bowl/container, glass/jar) merged
   liquid_contain_min: 0.5                     # F2: liquid in a container if >= 50% of it lies in the container box
   container_height_min_ratio: 0.85            # F4: container shorter than this x its usual height -> hidden top
+  # v3 (agreed 12/06 after the pilot failure views)
+  container_gap_s: 1.0                        # container mask missing <= 1 s and not moved -> filled from neighbours
+  container_gap_iou: 0.7
+  topdown_gap: 0.2                            # liquid ends > 20% of the container height above its bottom -> seen from above
+  tilt_min_solidity: 0.92                     # tilt judged only on an uncut, unoccluded (convex enough) container mask
+  occlusion_area_drop: 0.8                    # rigid: visible area < 80% of its ±1 s median while touching another mask
 
 interaction:
   pour_min_stream_s: 0.3      # stream connecting source and sink (plan §4.2)

@@ -18,6 +18,9 @@ from .series import ObjSeries
 
 PATTERNS = ("V1", "V2", "V3", "V4", "V5", "V6")
 RELATIVE = ("size", "area", "area3d")          # proxies normalised by Q_ref
+# relations with unknown direction (sign 0): an object dropped into a liquid ('insert'), or a caption that says
+# liquid is poured when no pour relation was found ('pour_ctx'). Both widen 𝒜 by their calibrated rate κ only.
+BOTH_WAYS = ("insert", "pour_ctx")
 COVER = {                                      # material -> patterns that may be checked (plan §4.3 table)
     "rigid": {"V1", "V2", "V3", "V4", "V5"},
     "liquid": {"V1", "V2", "V3", "V4", "V5", "V6"},
@@ -171,6 +174,8 @@ def admissible(th: Thresholds, s: ObjSeries, a: float, W: float, use_relations: 
                 u = max(u, k * W + theta)
             elif r.sign < 0 or r.kind == "cut":
                 l = min(l, -(k * W + theta))
+            elif r.kind in BOTH_WAYS:                    # direction unknown: gradual change either way
+                u, l = max(u, k * W + theta), min(l, -(k * W + theta))
     return l, u
 
 
@@ -381,6 +386,7 @@ def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=T
             rs = [r_ for r_ in s.active_rels(dsc.t - Ws, dsc.t + Ws) if r_.t_s <= dsc.t]
             if any((r_.kind == "cut" and dsc.kind == "count_up") or
                    (r_.kind == "pour" and dsc.kind == "appear" and s.material.startswith("liquid") and r_.sign > 0) or
+                   (r_.kind == "pour_ctx" and dsc.kind == "appear" and s.material.startswith("liquid")) or
                    (r_.kind == "wipe" and dsc.kind == "vanish" and s.material.startswith("liquid")) for r_ in rs):
                 continue
         k, n = th.disc_rate.get((m, dsc.kind), (None, None))

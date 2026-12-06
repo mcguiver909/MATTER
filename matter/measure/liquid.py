@@ -72,3 +72,19 @@ def edge_surface_candidate(gray: np.ndarray, container: np.ndarray, min_strength
     if rows[r] < min_strength:
         return dict(q=np.nan, valid=False)
     return dict(q=float(np.clip((g["bottom"] - r) / g["height"], 0, 1)), valid=True, row=r, strength=float(rows[r]))
+
+
+def liquid_surface_row(container: np.ndarray, liquid: np.ndarray, stream: np.ndarray | None = None,
+                       top: int | None = None, min_cols: int = 5):
+    """Median top row of the liquid inside the container (per column), or None if fewer than min_cols columns.
+    Returns (row, column fraction)."""
+    liq = liquid & container
+    if stream is not None:
+        liq &= ~stream
+    if top is not None:
+        liq[:top] = False
+    cols = np.where(container.any(0))[0]
+    surf = [np.nonzero(liq[:, x])[0].min() for x in cols if liq[:, x].any()]
+    if len(surf) < min_cols:
+        return None
+    return float(np.median(surf)), len(surf) / max(len(cols), 1)

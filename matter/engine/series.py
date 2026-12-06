@@ -8,7 +8,7 @@ PROXY_OF = {"rigid": "size", "liquid": "level", "liquid_surface": "area3d"}   # 
 
 @dataclass
 class Rel:
-    kind: str          # pour | wipe | cut
+    kind: str          # pour | wipe | cut | insert | pour_ctx | melt
     sign: int          # +1 expected increase, -1 expected decrease, 0 cut object
     t_s: float
     t_e: float

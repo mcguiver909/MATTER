@@ -33,7 +33,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 V = videos(cfg).set_index("video_id")
 out_dir = wd(cfg, a.out)
 raw_dir, ser_dir = work_dir(cfg, a.raw), work_dir(cfg, a.series)
-OK = ("ok", "ok_fallback", "empty")
+OK = ("ok", "ok_fallback", "empty", "rel", "topdown")
 
 
 def base(reason):
