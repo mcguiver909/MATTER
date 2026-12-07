@@ -53,3 +53,15 @@ def test_previous_answers_by_hash():
     assert len(back) == 40 and set(back.statement) <= set(S.statement)
     P, missing = choose(S, back, n=200)
     assert missing == 0 and (P.prev_answer != "").sum() == 40
+
+
+def test_noun_materials_parse_and_count():
+    from matter.data.noun_materials import TO_MATERIAL, parse, unknown_nouns
+    assert parse(" food") == "food" and parse("Liquid.") == "liquid" and parse("I think") == "ambiguous"
+    assert TO_MATERIAL["food"] == "deformable" and TO_MATERIAL["part"] == "unknown"
+
+    def build(cap):
+        objs = cap.split()
+        return {"objects": objs, "material": {o: ("liquid" if o == "water" else "unknown") for o in objs}}
+    total, by = unknown_nouns(["water chicken chicken", "chicken sink", ""], ["P", "CN", "CN"], build)
+    assert total == {"chicken": 2, "sink": 1} and by["P"]["chicken"] == 1

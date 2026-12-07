@@ -141,3 +141,24 @@ def test_reverse_change_is_tagged():
     ev, _ = detect(make("rev", "liquid", q, rels=[Rel("pour", +1, 2.0, 5.0, 0.9)], seed=13, noise=0.002), th, CFG)
     assert any(e.pattern == "V6" and "reverse" in e.tags for e in ev)
     assert any(e.pattern in ("V1", "V3") and "reverse" in e.tags for e in ev)
+
+
+def test_calibration_uses_reference_stability_like_detection():
+    """12/07 pre-registration §6.1: θ windows go through the same reference-stability check as detection.
+    Isolated spikes in the reference window inflated θ above 1 (unreachable in detection)."""
+    from matter.config import load_config
+    rng = np.random.default_rng(0)
+    S = []
+    for i in range(60):
+        q = np.ones(24) + rng.normal(0, 0.01, 24)
+        q[rng.integers(0, 24, 2)] *= 3.0                              # isolated mask / depth spikes
+        S.append(make(f"cn{i}", "rigid", q, seed=i))
+    scene = {s.video_id: s.video_id for s in S}
+    base = ["engine.min_scenes_theta=20", "engine.min_scenes_other=10", "engine.min_windows_theta=50"]
+    on = calibrate(S, scene, load_config(overrides=base + ["engine.calib_ref_stability=true"]))
+    off = calibrate(S, scene, load_config(overrides=base + ["engine.calib_ref_stability=false"]))
+    assert on.slope == off.slope                                      # the slope pass itself is unchanged
+    k = ("rigid", "size", 0.5)
+    assert off.theta[k] > 1.0 and on.theta[k] < 1.0                   # reachable again in detection
+    for kk in on.theta:                                               # the check only removes windows
+        assert on.n_windows[("theta",) + kk] <= off.n_windows[("theta",) + kk]

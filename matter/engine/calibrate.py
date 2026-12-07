@@ -65,6 +65,11 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
     disc_k, disc_n = defaultdict(int), defaultdict(int)
     disc_sc = defaultdict(set)
     v6min = cfg["interaction"]["v6_min_cause_s"]
+    # 12/07 pre-registration §6.1: compute Δ̃ for θ exactly as detection does, i.e. with the reference-stability
+    # check (Theil–Sen slope of the reference window against the calibrated slope threshold). Without it a single
+    # spiky reference sample let |Δ̃| exceed 1 and θ became unreachable in detection (rigid 1.5 s 1.03, surface 2.37).
+    ref_stable = bool(E.get("calib_ref_stability", True))
+    theta_jobs = []
 
     for s in series:
         if not pooled_material and s.material in EXEMPT:
@@ -83,18 +88,7 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
         if not cont:
             continue
         src = _src(s, proxy)
-        for W in (Ws, Wg):
-            for a in windows(s, W):
-                if s.in_unknown_context(a, a + W):
-                    continue
-                near = {r.kind for r in s.active_rels(a - 1.0, a + W + 1.0)}
-                d = norm_delta(s, a, a + W, W, None, proxy)
-                if not near:
-                    A_theta.add((m, proxy, W), abs(d), sc)
-                    if W == Wg:
-                        A_eps.add((m, proxy), abs(d), sc)    # stationary-window measurement error
-                elif near == {POUR_CTX} and W == Ws:         # pouring-video θ_pour (short windows only)
-                    A_theta.add((m, proxy, W, POUR_CTX), abs(d), sc)
+        theta_jobs.append((s, m, proxy, sc))                 # θ / ε_M windows: after the slope pass (below)
         for a in windows(s, Wg):
             if _near_rel(s, a, a + Wg) or s.in_unknown_context(a, a + Wg):
                 continue
@@ -125,10 +119,27 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
             th.ci[(name,) + key] = scene_bootstrap_ci(acc.v[key], acc.s[key], qq, n_boot)
         return val
 
-    for key in A_theta.v:
-        th.theta[key] = q(A_theta, key, 1 - alpha, E["min_scenes_theta"], "theta", E.get("min_windows_theta", 0))
     for key in A_slope.v:
         th.slope[key] = q(A_slope, key, 1 - alpha, E["min_scenes_other"], "slope")
+    for s, m, proxy, sc in theta_jobs:
+        slope_thr = th.slope.get((m, proxy)) if ref_stable else None
+        for W in (Ws, Wg):
+            for a in windows(s, W):
+                if s.in_unknown_context(a, a + W):
+                    continue
+                near = {r.kind for r in s.active_rels(a - 1.0, a + W + 1.0)}
+                d = norm_delta(s, a, a + W, W, slope_thr, proxy)
+                if not np.isfinite(d):
+                    continue
+                if not near:
+                    A_theta.add((m, proxy, W), abs(d), sc)
+                    if W == Wg:
+                        A_eps.add((m, proxy), abs(d), sc)    # stationary-window measurement error
+                elif near == {POUR_CTX} and W == Ws:         # pouring-video θ_pour (short windows only)
+                    A_theta.add((m, proxy, W, POUR_CTX), abs(d), sc)
+
+    for key in A_theta.v:
+        th.theta[key] = q(A_theta, key, 1 - alpha, E["min_scenes_theta"], "theta", E.get("min_windows_theta", 0))
     for key in A_kappa.v:
         th.kappa[key] = q(A_kappa, key, E["kappa_q"], E["min_scenes_other"], "kappa")
     for key in A_dmin.v:
