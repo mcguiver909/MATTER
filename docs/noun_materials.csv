@@ -1,4 +1,4 @@
-noun,material,llm_class,reviewed,videos,n_P,n_HN,n_CN,reason
+﻿noun,material,llm_class,reviewed,videos,n_P,n_HN,n_CN,reason
 sky,unknown,ambiguous,llm+rule,1014,65,69,106,
 which,unknown,ambiguous,llm+rule,932,165,47,85,대명사·기능어 (SAM 프롬프트로 들어가면 안 됨)
 it,unknown,ambiguous,llm+rule,729,123,42,60,대명사·기능어 (SAM 프롬프트로 들어가면 안 됨)
