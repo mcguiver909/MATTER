@@ -544,3 +544,17 @@ def test_caption_context_words_match_every_verb_form():
     for F in (POUR_FORMS, HEAT_FORMS, EAT_FORMS, MIX_FORMS):            # every generated form is matched as a word
         rx = re.compile(r"\b(?:" + "|".join(F) + r")\b")
         assert all(rx.search(f"x {f} y") for f in F if "\\" not in f and "(" not in f)
+
+
+def test_context_block_ignores_new_relation_kinds():
+    """08 crashed with KeyError 'insert': context features count pour / wipe / cut only (41-feature layout)."""
+    import numpy as np
+    from matter.engine.series import ObjSeries, Rel
+    from matter.features import context_block
+    t = np.arange(0, 5, 0.25)
+    o = ObjSeries("v", "water", "liquid", t, np.ones_like(t), np.ones_like(t), np.ones_like(t, bool),
+                  np.ones_like(t), np.ones_like(t))
+    o.rels = [Rel("insert", +1, 1.0, 2.0, 0.8), Rel("melt", -1, 0.0, 5.0, 0.5), Rel("pour_ctx", 0, 0.0, 5.0, 0.3),
+              Rel("pour", +1, 0.0, 1.0, 0.9)]
+    f = context_block([o], 5.0)
+    assert f.shape == (4,) and abs(f[1] - 0.2) < 1e-6 and abs(f[0] - 0.8) < 1e-6

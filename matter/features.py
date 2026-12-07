@@ -64,7 +64,10 @@ def context_block(objs, duration: float) -> np.ndarray:
     tot = {"pour": [], "wipe": [], "cut": []}
     for o in objs:
         for r in o.rels:
-            tot[r.kind].append((r.t_s, r.t_e))
+            # the 41-feature layout (plan §4.4) keeps the three interaction types; insert / melt / pour_ctx
+            # (added in v3.15–v3.16) are not counted here, so the context block keeps its meaning
+            if r.kind in tot:
+                tot[r.kind].append((r.t_s, r.t_e))
     frac = {}
     for k, iv in tot.items():
         iv = sorted(iv)

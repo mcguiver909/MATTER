@@ -77,7 +77,7 @@ for stem, vid in ids.items():
         ax.set_ylabel(f"{s.obj.split('#')[0]}\n{s.material}\n({s.proxy})", fontsize=6)
         ax.tick_params(labelsize=6)
         for r in s.rels:
-            ax.axvspan(r.t_s, r.t_e, color={"pour": "#9ecae1", "wipe": "#c7e9c0", "cut": "#fdd0a2"}[r.kind], alpha=.5, lw=0)
+            ax.axvspan(r.t_s, r.t_e, color={"pour": "#9ecae1", "wipe": "#c7e9c0", "cut": "#fdd0a2", "insert": "#dadaeb", "melt": "#fcbba1", "pour_ctx": "#deebf7"}.get(r.kind, "#d9d9d9"), alpha=.5, lw=0)
         card["objects"].append(dict(obj=s.obj, material=s.material, proxy=s.proxy,
                                     valid_frac=float(np.isfinite(s.q).mean()) if len(s.t) else 0))
         ev_tr, ev_un = resolve([e for e in evs if e.obj == s.obj], tau_c)
