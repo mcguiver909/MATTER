@@ -34,6 +34,16 @@ def kappa(x, y):
     return float((po - pe) / (1 - pe)) if pe < 1 else 1.0
 
 
+def wkappa(x, y, w):
+    """Cohen's κ with sample weights (stratified sample -> population)."""
+    x, y, w = np.asarray(x), np.asarray(y), np.asarray(w, float)
+    w = w / w.sum()
+    cats = sorted(set(x) | set(y))
+    po = float(w[x == y].sum())
+    pe = sum(float(w[x == c].sum()) * float(w[y == c].sum()) for c in cats)
+    return float((po - pe) / (1 - pe)) if pe < 1 else 1.0
+
+
 def col(df, prefix):
     return next(c for c in df.columns if c.startswith(prefix))
 
@@ -74,6 +84,17 @@ if a.check_csv:
         kap = [kappa(hy[b], ly[b]) for b in bs]
         out.update(llm_accuracy_ci=[float(np.quantile(acc, .025)), float(np.quantile(acc, .975))],
                    llm_kappa_ci=[float(np.nanquantile(kap, .025)), float(np.nanquantile(kap, .975))])
+        # G7 (12/07 pre-registration §6, §7.9): the sheet over-samples LLM 'yes' (half / half), so the population
+        # accuracy weights each LLM stratum by its share among all statements; κ with the same weights.
+        ly_all = (ref["llm_conservation"] == "yes") if "llm_conservation" in ref else None
+        if ly_all is not None and len(ly_all):
+            wst = {True: float(ly_all.mean()) / max(ly.mean(), 1e-9), False: float(1 - ly_all.mean()) / max(1 - ly.mean(), 1e-9)}
+            w = np.array([wst[bool(x)] for x in ly])
+            out.update(llm_accuracy_weighted=float(np.average(hy == ly, weights=w)),
+                       llm_kappa_weighted=wkappa(hy, ly, w), population_llm_yes_rate=float(ly_all.mean()))
+        out["errors"] = dict(llm_yes_human_N=int((ly & ~hy).sum()),     # would put an HN-type video in P
+                             llm_no_human_Y=int((~ly & hy).sum()),      # a real conservation violation left in HN
+                             unsure=int((~ok).sum()))
     if a.prev_csv:                                          # v3.16: two checkers on the shared statements
         from matter.data.label_sheet import attach_statement
         P0 = attach_statement(pd.read_csv(a.prev_csv, encoding="utf-8-sig"), ref.statement)

@@ -201,3 +201,18 @@ def raw_q_plus_features(objs, check_conf, duration, extract_stats, cfg, tau_c, c
                         alignment_block(objs)])
     assert f.shape == (48,), f.shape
     return f
+
+
+# ---------------------------------------------------------------- 12/07 G2 liquid controls (pre-registration §4, §7.6)
+TOOL_OBJS = {"hand", "sponge", "cloth", "rag", "towel", "knife", "faucet", "stream of liquid"}
+
+
+def material_presence(objs) -> tuple[np.ndarray, np.ndarray]:
+    """liq1: 1 if any SAM track has a liquid material (contained or on a surface), else 0 (main control M0+Liq).
+    mat4: presence of rigid / contained liquid / surface liquid / any other material (supplementary M0+Mat4).
+    Tools and the pour-stream prompt are not objects of the scene and are left out."""
+    mats = {o.material for o in objs if o.obj.split("#")[0] not in TOOL_OBJS}
+    liq = {"liquid", "liquid_surface"} & mats
+    mat4 = np.array([float("rigid" in mats), float("liquid" in mats), float("liquid_surface" in mats),
+                     float(bool(mats - {"rigid", "liquid", "liquid_surface"}))], np.float32)
+    return np.array([float(bool(liq))], np.float32), mat4

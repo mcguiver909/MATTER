@@ -65,3 +65,26 @@ def test_noun_materials_parse_and_count():
         return {"objects": objs, "material": {o: ("liquid" if o == "water" else "unknown") for o in objs}}
     total, by = unknown_nouns(["water chicken chicken", "chicken sink", ""], ["P", "CN", "CN"], build)
     assert total == {"chicken": 2, "sink": 1} and by["P"]["chicken"] == 1
+
+
+def test_noun_table_overrides_clip_material(tmp_path):
+    from matter.data.noun_materials import load_table, resolve_materials
+    f = tmp_path / "t.csv"
+    f.write_text("﻿noun,material,reason\nsink,unknown,배경\nlemonade,liquid,\nchicken,deformable,\n", encoding="utf-8")
+    tab = load_table(f)
+    stored = {"cup": "rigid", "sink": "liquid", "chicken": "liquid", "lemonade": "unknown", "liquid": "liquid",
+              "gizmo": "rigid"}
+    out, ch = resolve_materials(stored, ["cup", "sink", "chicken", "lemonade", "liquid", "gizmo"],
+                                {"cup": "rigid"}, tab)
+    assert out["cup"] == "rigid" and out["sink"] == "unknown" and out["chicken"] == "deformable"
+    assert out["lemonade"] == "liquid" and out["liquid"] == "liquid"
+    assert out["gizmo"] == "unknown"                     # not in the table -> not audited (CLIP no longer decides)
+    assert ch["sink"] == ("liquid", "unknown") and "cup" not in ch
+
+
+def test_repo_noun_table_is_valid():
+    from matter.data.noun_materials import load_table
+    tab = load_table("docs/noun_materials.csv")
+    assert len(tab) > 1000 and tab["shot"] == "unknown" and tab["sink"] == "unknown"
+    assert sorted(n for n, m in tab.items() if m == "liquid") == sorted(
+        "ale beverage champagne cocktail cola drink lemonade vinegar whiskey".split())

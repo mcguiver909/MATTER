@@ -40,6 +40,7 @@ AGN_ALPHA_GRID = (0.001, 0.005, 0.01, 0.05, 0.10)
 
 
 def base_variant(name: str) -> str:
+    name = name.replace("-cnhn", "")                  # G1: same engine, secondary θ (CN+HN train) family
     return "R-agn" if name.startswith("R-agn") else name
 
 

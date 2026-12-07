@@ -62,9 +62,8 @@
 - M0 val E3 AUROC 0.613. 교차 특징 fold 5개 완료, 09b 조립 완료.
 - **12/7 밤에 돌고 있는 것**: A창 `08 --caption → 10 --vfeat-tag cf --models required`(로그 `work/run10_cf.log`, PID 2564532, val 시험 실행), B창 `02e`(GPU 1, 출력 `work/results/noun_materials_proposed.csv`. 같은 명령이 다른 창에서도 한 번 더 실행됐을 수 있다).
 
-## 6. 다음 할 일 (자세한 건 RUNBOOK)
-- 12/8: 혜진이 CN-train 16개 영상 창 표시(사람 기준 수위), 명사 표 검토 → `docs/noun_materials.csv`.
-- 12/8–10: 측정 보강(명사 표 재질, 관측 가능성, 깊이 가림, 채널 분리)을 스위치로 넣고, 사람 기준 세 지표(회수율, 엉터리 출력률, Δ 오차)와 사전 등록 채택 기준으로 하나씩 채택한다. θ 진단(잔차 상위 창).
-- 12/11: 채택 결정 → 전체 재측정 → 05b → 06(주 θ + 보조 θ CN+HN).
-- 12/12: 07 → 08 → 10(시드 3) → val로 τ_C·τ_video → 동결(`work/freeze_log.jsonl`) → 11 test 한 번. 모든 출력을 저장한다.
+## 6. 다음 할 일 (자세한 건 RUNBOOK, 12/7 늦은 밤 갱신)
+- 12/7 밤 코드 추가: M1–M4 측정 스위치, `24`(사람 대 코드 세 지표), `27`(사전 등록 순서로 채택), `25`(θ 진단), `26`(등록 분석·동결), `run_chain.sh`. 사전 등록 9절.
+- **12/11(금)**: `bash scripts/run_chain.sh fri` 한 줄(채택 → 전체 재측정 → 05b --redo → 06 --secondary → 25 → 07 → 08 --caption → 10 cf → 26 val). 실패하면 그 단계에서 멈추고, 같은 명령을 다시 치면 이어서 돈다.
+- **12/14(월)**: val 결과·θ 진단 확인 → `bash scripts/run_chain.sh mon`(동결 → 11 test 1회 → 26 test → 18).
 - 12/16 발표, 12/20 보고서·코드 제출.

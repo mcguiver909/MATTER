@@ -31,7 +31,7 @@ from .measure.interaction import detect_pour, detect_wipe, detect_cut
 from .measure.scale import frame_scale_series, common_mode_frames
 from .measure.guards import (touches_border, merge_duplicate_containers, union_masks, assign_container,
                              mask_aspect, box_fill, border_sides, fill_mask_gaps, solidity, rim_width,
-                             LEVEL_REASONS)
+                             LEVEL_REASONS, in_front, is_support, surface_band_hit, column_fill, view_axis_angle)
 from .engine.series import ObjSeries, Disc, Rel
 
 FOODS = {"apple", "orange", "lemon", "potato", "onion", "egg", "tomato", "carrot", "banana", "broccoli",
@@ -251,7 +251,16 @@ def measure(row, P: dict, cfg) -> dict:
     by_prompt: dict = {}
     for k, tr in enumerate(tracks):
         by_prompt.setdefault(tr["prompt"], []).append(k)
-    material = {k: prompts["material"].get(tracks[k]["prompt"], NOUN2MAT.get(tracks[k]["prompt"], "unknown"))
+    # M1 (12/07): material of caption nouns outside the lexicon from the reviewed noun table, not from the CLIP crop
+    # decision stored at extraction (CLIP labelled sink, chicken, rim ... as liquid). Switch: measure.material_source
+    mat_by_prompt = dict(prompts["material"])
+    material_changes = {}
+    if M.get("material_source", "noun_table") == "noun_table":
+        from .data.noun_materials import load_table, resolve_materials
+        cand = sorted({tr["prompt"] for tr in tracks} - set(TOOL_PROMPTS) - {STREAM_PROMPT})
+        mat_by_prompt, material_changes = resolve_materials(prompts["material"], cand, NOUN2MAT,
+                                                            load_table(M.get("noun_table", "docs/noun_materials.csv")))
+    material = {k: mat_by_prompt.get(tracks[k]["prompt"], NOUN2MAT.get(tracks[k]["prompt"], "unknown"))
                 for k in range(len(tracks))}
 
     def mask_at(k, t_native):
@@ -363,6 +372,7 @@ def measure(row, P: dict, cfg) -> dict:
         q_nocam = np.full(len(S_idx), np.nan, np.float32)
         c_meas = np.zeros(len(S_idx), np.float32)
         series_mat = mat
+        chan = None                                       # M4: per-sample level channel (contained liquid only)
 
         if mat == "rigid" and bg_ref is not None:
             first = int(np.argmax(present)) if present.any() else None
@@ -457,6 +467,14 @@ def measure(row, P: dict, cfg) -> dict:
                 front = [j for j in others if tracks[j]["prompt"] in TOOL_PROMPTS or tracks[j]["prompt"] in CONTAINERS]
                 dropped_in = [j for j in others if j not in front]
                 side, topv = {}, {}
+                chan = np.full(len(S_idx), "", dtype=object)
+                occ_depth = bool(M.get("occlusion_depth", False))
+                occ_margin = float(M.get("occlusion_depth_margin", 0.02))
+                obs_on = bool(M.get("observability", False))
+                obs_view_min = float(M.get("obs_view_min_deg", 40))
+                obs_shallow = float(M.get("obs_shallow_ratio", 0.35))
+                obs_colfrac = float(M.get("obs_surface_colfrac", 0.4))
+                obs_fill = float(M.get("obs_column_fill", 0.5))
                 ins_flag = np.zeros(len(S_idx), bool)
 
                 def why(i, t, r):
@@ -494,6 +512,14 @@ def measure(row, P: dict, cfg) -> dict:
                     inside &= cm
                     lim = 0.02 * max(inside.sum(), 1)
                     fr = [j for j in front if mask_at(j, t) is not None and (mask_at(j, t) & inside).sum() > lim]
+                    hands_late = []
+                    if occ_depth:                                # M3: only real occluders in front of the container
+                        pts_i, val_i = P["points"][i], P["valid"][i]
+                        hands_late = [j for j in fr if tracks[j]["prompt"] == "hand"]
+                        fr = [j for j in fr if tracks[j]["prompt"] != "hand"
+                              and not is_support(tracks[j]["prompt"], mask_at(j, t) & cm, c_top, c_bot)
+                              and in_front(mask_at(j, t), cm, pts_i, val_i, occ_margin)]
+                        hands_late = [j for j in hands_late if in_front(mask_at(j, t), cm, pts_i, val_i, occ_margin)]
                     if fr:
                         why(i, t, "occluded:" + ",".join(tracks[j]["prompt"] for j in fr))
                         continue
@@ -511,6 +537,11 @@ def measure(row, P: dict, cfg) -> dict:
                                    float(P["valid"][i][liq].mean()))
                         why(i, t, "topdown")
                         continue
+                    if obs_on:                                   # M2: viewing direction from the point map
+                        ang = view_axis_angle(cm, P["points"][i], P["valid"][i], c_top, c_bot)
+                        if np.isfinite(ang) and ang < obs_view_min:
+                            why(i, t, f"steep_view:{ang:.0f}")
+                            continue
                     if not sides and solidity(cm) >= float(M.get("tilt_min_solidity", 0.92)):
                         g = container_geometry(cm)              # tilt only from an unoccluded, uncut mask
                         if g is not None and g["tilt_reliable"] and g["tilt"] > M["tilt_max_deg"]:
@@ -522,6 +553,20 @@ def measure(row, P: dict, cfg) -> dict:
                         continue
                     row_s, colfrac = sr
                     wr = rim_width(cm, c_top, Hc)
+                    if hands_late and any(surface_band_hit(mask_at(j, t), cm, row_s, max(1, Hc // 20), lim)
+                                          for j in hands_late):
+                        why(i, t, "occluded:hand@surface")       # M3: the hand covers the surface line
+                        continue
+                    if obs_on:                                   # M2: observability of the level itself
+                        if np.isfinite(wr) and wr > 0 and Hc / wr < obs_shallow:
+                            why(i, t, f"shallow:{Hc / wr:.2f}")
+                            continue
+                        if colfrac < obs_colfrac:
+                            why(i, t, f"short_surface:{colfrac:.2f}")
+                            continue
+                        if column_fill(liq, cm, row_s, c_bot) < obs_fill:
+                            why(i, t, "no_column")
+                            continue
                     if "B" in sides:                             # bottom cut: rim-to-surface distance / rim width
                         if not np.isfinite(wr) or wr < 3:
                             why(i, t, "few_columns")
@@ -536,6 +581,7 @@ def measure(row, P: dict, cfg) -> dict:
                     series_mat = "liquid_surface"                # mostly seen from above: 3D surface area
                     for i, (a3, c) in topv.items():
                         q[i], c_meas[i] = a3, c
+                        chan[i] = "area"
                     level_reasons["other_view"] += len(side)
                 else:
                     level_reasons["other_view"] += len(topv)
@@ -548,6 +594,7 @@ def measure(row, P: dict, cfg) -> dict:
                     else:
                         c_rel = 0.8
                     for i, v in side.items():
+                        chan[i] = v[0]
                         if v[0] == "abs":
                             q[i], c_meas[i] = v[1], v[2]
                         else:
@@ -570,7 +617,8 @@ def measure(row, P: dict, cfg) -> dict:
             unknown_cnt += int((present & ~np.isfinite(q)).sum())
         track_ok.append(float(present_native.mean()))
         o = ObjSeries(row["video_id"], f"{tr['prompt']}#{tr['obj_id']}", series_mat, ts, q, area, present,
-                      c_trk, c_meas, disc, alt={"nocam": q_nocam} if series_mat == "rigid" else {})
+                      c_trk, c_meas, disc, alt={"nocam": q_nocam} if series_mat == "rigid" else {},
+                      chan=chan if (chan is not None and M.get("level_channel_split", True)) else None)
         o.rels += pending_rels.pop(k, [])
         objs.append(o)
         obj_of[k] = o
@@ -635,7 +683,8 @@ def measure(row, P: dict, cfg) -> dict:
                  pour_miss=inter_diag.get("pour_miss"), generic_excluded=generic_excluded,
                  caption_noun_coverage=_noun_coverage(prompts, tracks),
                  container_gap_filled=int(n_gap_filled), level_rel_only=int(n_level_rel_only),
-                 trace=dict(rigid=trace_rigid, level=trace_level))
+                 trace=dict(rigid=trace_rigid, level=trace_level),
+                 material_changes={p: list(v) for p, v in material_changes.items()})
     return dict(objs=objs, stats=stats, duration=float(T / fps), relations=rel_log, cut_v6_reference=cut_ref,
                 counts={k: (v[0].astype(np.int16), v[1]) for k, v in count_series.items()},
                 pvb=pvb, timing=P.get("timing", {}))

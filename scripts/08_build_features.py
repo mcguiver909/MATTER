@@ -2,13 +2,15 @@
   matter (41, R-full engine)  m3 (41, R-mat engine)  qual (8)  raw_q (21)  raw_q_plus (48)
   ablations of f_MATTER (41 each, plan §5.3): abl_nomat, abl_noI, abl_noV6, abl_nocam, abl_nounknown
   cap (512, CLIP text embedding of the caption; GPU, --caption)
+  liq1 (1, any liquid track; main liquid control M0+Liq)  mat4 (4, material presence; supplementary M0+Mat4)
 Quality / coverage blocks come from check windows only, so matter, raw_q_plus and qual share identical values.
 """
 import pickle
 import numpy as np
 from _common import parser, setup, videos, load_all_series, wd
 from matter.engine.rules import run_objects, FAMILY
-from matter.features import matter_features, raw_q_features, raw_q_plus_features, qual_features
+from matter.features import (matter_features, raw_q_features, raw_q_plus_features, qual_features,
+                             material_presence)
 
 p = parser(__doc__)
 p.add_argument("--caption", action="store_true", help="also compute 512-d CLIP caption embeddings (GPU)")
@@ -22,7 +24,7 @@ chosen = pickle.load(open(res / "rule_events.pkl", "rb"))["chosen"]
 tau_full = chosen["R-full"]["tau_c"]
 tau_mat = chosen["R-mat"]["tau_c"]
 sets = {k: [] for k in ("matter", "m3", "qual", "raw_q", "raw_q_plus", "abl_nomat", "abl_noI", "abl_noV6",
-                        "abl_nocam", "abl_nounknown")}
+                        "abl_nocam", "abl_nounknown", "liq1", "mat4")}
 ids = []
 for v, d in data.items():
     ids.append(v)
@@ -30,6 +32,9 @@ for v, d in data.items():
     ev, conf, chk, q1, _ = run_objects(objs, TH["mat"], cfg, "R-full")
     stats["q1_segments"] = float(q1)                      # Q1 count (needs θ, so computed here)
     sets["matter"].append(matter_features(objs, ev, conf, chk, dur, stats, tau_full))
+    l1, m4 = material_presence(objs)
+    sets["liq1"].append(l1)
+    sets["mat4"].append(m4)
     sets["qual"].append(qual_features(objs, conf, stats, tau_full))
     sets["raw_q"].append(raw_q_features(objs, cfg, counts))
     sets["raw_q_plus"].append(raw_q_plus_features(objs, conf, dur, stats, cfg, tau_full, counts))

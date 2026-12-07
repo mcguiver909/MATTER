@@ -41,6 +41,8 @@ class ObjSeries:
     rels: list[Rel] = field(default_factory=list)
     unknown_context: list[tuple[float, float]] = field(default_factory=list)   # eat/heat/melt/mix spans
     alt: dict = field(default_factory=dict)          # alternative q series for ablations, e.g. {"nocam": q}
+    chan: np.ndarray | None = None                   # M4 (12/07): level channel per sample ("abs" | "rel" | "area" | "");
+                                                     # None = one channel (all non-level series, and the switch off)
 
     @property
     def proxy(self) -> str:

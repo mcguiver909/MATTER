@@ -81,21 +81,29 @@ S="--set paths.videos=/data/physion_eval/videos paths.metadata=/data/physion_eva
 | 3 | `python scripts/04_extract.py $S --only configs/pilot16.txt`<br>`python scripts/12_pilot_cards.py $S` | pilot run: 16 videos, result cards per module |
 |   | `python scripts/04_extract.py $S --shard g --nshards 4` (one per GPU) | full extraction: 3,231 videos (all P and CN, 602 HN sampled by source scene); SAM tracking fails on 42, so 3,189 remain |
 |   | `python scripts/05_remeasure.py $S --workers 16` | re-measure from the stored perception output (about 160 min on CPU) |
+|   | `python scripts/22_level_windows.py $S` → people mark the windows → `python scripts/24_level_vs_human.py $S --marks …`<br>`python scripts/27_choose_measure.py $S --marks data/level_marks_Hyejin_Kang.csv` | human check of the liquid level on training videos; measurement switches adopted one at a time by fixed criteria |
 |   | `python scripts/05b_resolve_p_unknown.py $S` | assign "material not stated" violations from the materials seen in the video |
-| 4 | `python scripts/06_calibrate.py $S` | thresholds from violation-free training videos, plus a per-combination sample-count table |
+| 4 | `python scripts/06_calibrate.py $S --secondary` | thresholds from violation-free training videos (+ a supplementary CN+HN set), plus a per-combination sample-count table |
+|   | `python scripts/25_theta_diag.py $S` | threshold diagnostics: top residual windows, leave-one-scene-out θ, endpoint-median check |
 | 5 | `python scripts/07_run_rules.py $S` | rule engines and baselines; τ_C and τ_video chosen on validation |
 | 6 | `python scripts/08_build_features.py $S --caption` | MATTER (41-d), caption, quality and raw-quantity features |
 |   | `python scripts/09_train_videomae.py $S --task e3` | VideoMAE-B fine-tuning on the full training split (M0; features of val / test) |
 |   | `python scripts/09_train_videomae.py $S --task e3 --fold k` for k = 0…4<br>`python scripts/09b_crossfit_features.py $S --task e3` | cross-fitted training features: each scene fold comes from a model that did not see it |
 |   | `python scripts/10_train_fusion.py $S --vfeat-tag cf` | fusion models on the cross-fitted features (main; 3 seeds) |
-| 7 | `python scripts/11_evaluate.py $S --fusion-tag cf --gt-events work/results/gt_events_test.csv` | test-set report, run once |
+| 7 | `python scripts/26_registered_analyses.py $S --split val --fusion-tag cf` | registered strata (material, liquid present), same-set M0 / M4, coverage cascade, AURC |
+|   | `python scripts/26_registered_analyses.py $S --freeze 1214 --fusion-tag cf` | copy every output with a checksum manifest before the test run |
+|   | `python scripts/11_evaluate.py $S --fusion-tag cf --gt-events work/results/gt_events_test.csv` | test-set report, run once |
+
+Steps 3–7 as one resumable chain: `bash scripts/run_chain.sh fri` (measurement adoption → re-measure → calibration
+→ rules → features → fusion → validation analyses) and `bash scripts/run_chain.sh mon` (freeze → test once →
+registered test analyses → sensitivity). Each finished step is recorded in `work/chain/` and skipped on a re-run.
 
 Optional analyses: `13_stress_test.py` (known-answer perturbations), `14_error_attribution.py` (cause of each
 event), `17_build_gt_events.py` (event ground truth for E5), `18_sensitivity.py`, `19_diagnostics.py`
 (generator × material × pattern, best-of-N), `20_real_videos.py` (false alarms on real footage).
 
 Our subsets and splits (video ids only, no text) are exported by `23_export_splits.py` to
-`data/physion_eval_splits.csv`, so the same P / HN / CN sets and scene-level splits can be used without re-running
+`data/physion_eval_splits.csv` (the human level marks used in step 3 are in `data/level_marks_Hyejin_Kang.csv`), so the same P / HN / CN sets and scene-level splits can be used without re-running
 the LLM labels. Step-by-step server checklist (Korean): [docs/RUN_GPU.md](docs/RUN_GPU.md); pre-registered
 reports: [docs/PREREGISTRATION_1207.md](docs/PREREGISTRATION_1207.md); schedule: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
@@ -124,7 +132,7 @@ and on their common evaluable subset.
 | SAM 3.1 | facebookresearch/sam3 @ 31cb7e6 | wrapped; patched to expose the tracker's per-frame score; per-frame detector to fit 24 GB | `matter/perception/sam3_tracker.py` |
 | MoGe-3 | microsoft/MoGe @ 74fbce0 | used as is (point maps) | `matter/perception/geometry.py` |
 | RAFT | torchvision | used as is | `matter/perception/flow.py` |
-| DINOv2-S, CLIP B/32 | Hugging Face | used as is (ID re-linking; caption embeddings, material fallback) | `matter/perception/reid.py` |
+| DINOv2-S, CLIP B/32 | Hugging Face | used as is (ID re-linking; caption embeddings; material comes from the reviewed noun table `docs/noun_materials.csv`) | `matter/perception/reid.py` |
 | VideoMAE-B | MCG-NJU/videomae-base | fine-tuned (layer decay, drop path added), cross-fitted features | `matter/models/videomae.py`, `scripts/09*` |
 | PVBench | commit 2fe76a9 | R09 / R21 checks re-implemented for the R-pvb baseline | `matter/engine/rules.py` |
 | Qwen3-8B | Hugging Face | used as is for label extraction and the noun-material draft | `matter/data/llm_labels.py`, `matter/data/noun_materials.py` |
@@ -144,7 +152,7 @@ matter/
   eval/         AUROC / AP / operating point, event matching, scene bootstrap
   pipeline.py   video -> per-object series      features.py   fixed-length summaries
   diagnostics.py   stress tests and evidence for error analysis
-scripts/        numbered steps 00–23 and the demo
+scripts/        numbered steps 00–27, run_chain.sh and the demo
 tools/          review_viewer.html (label check), annotate.html (optional measurement marks)
 configs/        default.yaml, pilot list, excluded files
 tests/          CPU tests on synthetic data (python -m pytest)

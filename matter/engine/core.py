@@ -51,6 +51,14 @@ def _src(s: ObjSeries, proxy: str):
     return s.area if proxy == "area" else s.q
 
 
+def same_channel(s: ObjSeries, i: int, j: int, proxy: str) -> bool:
+    """M4: both samples measured on the same level channel (always true without per-sample channels)."""
+    ch = getattr(s, "chan", None)
+    if ch is None or proxy == "area":
+        return True
+    return ch[i] == ch[j]
+
+
 def q_ref(s: ObjSeries, a: float, W: float, slope_thr: float | None, proxy: str | None = None,
           side: str = "before") -> float:
     """Stable reference amount: median over [a−W, a] (before) or [a, a+W] (after); NaN if not stable."""
@@ -68,8 +76,19 @@ def q_ref(s: ObjSeries, a: float, W: float, slope_thr: float | None, proxy: str 
     return float(np.median(src[m]))
 
 
+def _end_median(s: ObjSeries, src, t: float, h: float):
+    """θ diagnostics §7.3 (12/07): median of the finite samples in [t−h, t+h] on one level channel (the one of the
+    sample nearest t). Fewer than two such samples -> NaN (not enough valid observations: withheld)."""
+    m = (s.t >= t - h - 1e-9) & (s.t <= t + h + 1e-9) & np.isfinite(src)
+    ch = getattr(s, "chan", None)
+    if ch is not None and m.any():
+        i0 = int(np.argmin(abs(s.t - t)))
+        m &= ch == ch[i0]
+    return float(np.median(src[m])) if m.sum() >= 2 else np.nan
+
+
 def norm_delta(s: ObjSeries, a: float, b: float, W: float, slope_thr=None, proxy: str | None = None,
-               eps: float | None = None) -> float:
+               eps: float | None = None, end_med: float = 0.0) -> float:
     """Δ̃ between the samples nearest to a and b.
     Relative proxies: Δ / Q_ref with Q_ref = stable amount before a (decrease) or after b (increase);
     Unknown (NaN) when Q_ref is not stable or Q_ref <= ε_M. Level: absolute Δ(h/H)."""
@@ -81,6 +100,12 @@ def norm_delta(s: ObjSeries, a: float, b: float, W: float, slope_thr=None, proxy
     qa, qb = src[ia], src[ib]
     if not (np.isfinite(qa) and np.isfinite(qb)):
         return np.nan
+    if not same_channel(s, ia, ib, proxy):
+        return np.nan                                 # M4: rim-relative vs absolute level -> not comparable, Unknown
+    if end_med and end_med > 0:                       # §7.3 option, off unless adopted: endpoint medians
+        qa, qb = _end_median(s, src, s.t[ia], end_med), _end_median(s, src, s.t[ib], end_med)
+        if not (np.isfinite(qa) and np.isfinite(qb)):
+            return np.nan
     d = qb - qa
     if proxy in RELATIVE:
         if proxy == "area":
@@ -110,19 +135,29 @@ def rel_delta(s: ObjSeries, rel, cfg: dict, proxy: str | None = None) -> float:
     src = _src(s, proxy)
     ok = np.isfinite(src)
 
+    ch = getattr(s, "chan", None)
+
     def side(lo_fn):
         r = w
         while True:
             a, b = lo_fn(r)
             sel = ok & (s.t >= a - 1e-9) & (s.t <= b + 1e-9)
             if sel.any():
-                return float(np.median(src[sel]))
+                if ch is None:
+                    return float(np.median(src[sel])), None
+                # M4: one channel per side (the most frequent; ties -> absolute), median within it
+                cs = [c for c in ch[sel]]
+                c = max(sorted(set(cs)), key=lambda x: (cs.count(x), x == "abs"))
+                sel = sel & (ch == c)
+                return float(np.median(src[sel])), c
             if r >= wmax:
-                return np.nan
+                return np.nan, None
             r = min(wmax, r + w)
 
-    before = side(lambda r: (rel.t_s - r, rel.t_s))
-    after = side(lambda r: (rel.t_e, rel.t_e + r))
+    before, cb = side(lambda r: (rel.t_s - r, rel.t_s))
+    after, ca = side(lambda r: (rel.t_e, rel.t_e + r))
+    if ch is not None and cb != ca:
+        return np.nan
     return after - before if np.isfinite(before) and np.isfinite(after) else np.nan
 
 

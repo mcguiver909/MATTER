@@ -24,6 +24,7 @@ p.add_argument("--workers", type=int, default=1, help="parallel processes (video
 p.add_argument("--limit", type=int, default=0, help="first N videos only (timing check)")
 p.add_argument("--skip-existing", action="store_true", help="keep outputs that already exist (resume)")
 p.add_argument("--note", default="", help="reason recorded in work/freeze_log.jsonl")
+p.add_argument("--ids", default=None, help="only these videos: CSV with a video_id column (e.g. windows_key.csv)")
 a, cfg = setup(p)
 
 
@@ -44,10 +45,14 @@ if __name__ == "__main__":
     raw_dir, out_dir = work_dir(cfg, a.raw), work_dir(cfg, a.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = sorted(list(raw_dir.glob("*.pkl")) + list(raw_dir.glob("*.pkl.gz")))
+    only = None
+    if a.ids:
+        import pandas as pd
+        only = set(pd.read_csv(a.ids).video_id.astype(str))
     jobs = []
     for f in files:
         vid = f.name.split(".pkl")[0]
-        if vid not in V.index:
+        if vid not in V.index or (only is not None and vid not in only):
             continue
         out = out_dir / f"{vid}.pkl"
         if a.skip_existing and out.exists():

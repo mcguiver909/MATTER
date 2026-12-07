@@ -8,7 +8,8 @@ from __future__ import annotations
 import numpy as np
 
 LEVEL_REASONS = ("ok", "rel", "topdown", "empty", "no_container", "tilted", "few_columns", "occluded", "inserted",
-                 "edge", "truncated", "liquid_missing", "other_view")
+                 "edge", "truncated", "liquid_missing", "other_view",
+                 "shallow", "short_surface", "no_column", "steep_view")            # last four: M2 (12/07)
 
 
 def touches_border(mask, px: int = 1) -> bool:
@@ -176,3 +177,83 @@ def rim_width(mask, top: int, height: int) -> float:
     w = [r.nonzero()[0] for r in band]
     w = [x.max() - x.min() + 1 for x in w if len(x)]
     return float(np.median(w)) if w else float("nan")
+
+
+# ---------------------------------------------------------------- 12/07 M2 / M3 (switches in measure.*, default off)
+SUPPORTS = {"plate", "tray", "saucer", "board", "cutting board", "table", "counter", "coaster", "mat", "stove",
+            "shelf", "desk"}
+
+
+def _z(pts, sel):
+    """Median camera depth (MoGe point map, z forward) over a mask; NaN when nothing valid."""
+    if pts is None or not np.any(sel):
+        return np.nan
+    z = np.asarray(pts, np.float32)[..., 2][sel]
+    z = z[np.isfinite(z) & (z > 0)]
+    return float(np.median(z)) if len(z) >= 5 else np.nan
+
+
+def in_front(occ, container, pts, valid, margin: float = 0.02) -> bool:
+    """M3: the occluder lies in front of the container where they overlap (depth smaller by > margin · depth).
+    No usable depth -> True (keep the old, conservative 'occluded')."""
+    v = np.ones_like(container, bool) if valid is None else np.asarray(valid, bool)
+    zo = _z(pts, occ & container & v)
+    zc = _z(pts, container & ~occ & v)
+    if not (np.isfinite(zo) and np.isfinite(zc)):
+        return True
+    return zo < zc * (1.0 - margin)
+
+
+def is_support(name: str, occ, c_top: int, c_bot: int) -> bool:
+    """M3: a plate / tray / table under the container overlaps only its lowest part: not an occluder."""
+    if name not in SUPPORTS:
+        return False
+    rows = np.nonzero(np.asarray(occ).any(1))[0]
+    return bool(len(rows)) and rows.min() >= c_top + 0.6 * (c_bot - c_top + 1)
+
+
+def surface_band_hit(occ, container, row_s: float, half: int, lim: float) -> bool:
+    """M3: a hand blocks the level only when it covers the surface line (± half rows) inside the container."""
+    band = np.zeros_like(container, bool)
+    r0, r1 = max(0, int(row_s) - half), int(row_s) + half + 1
+    band[r0:r1] = True
+    return int((occ & container & band).sum()) > lim
+
+
+def column_fill(liq, container, row_s: float, c_bot: int) -> float:
+    """M2: share of the container area between the surface row and the bottom that the liquid mask covers.
+    Low -> the 'surface' is a reflection / a top view, not a liquid column seen through the wall."""
+    sel = np.zeros_like(container, bool)
+    sel[int(row_s):c_bot + 1] = True
+    sel &= container
+    n = int(sel.sum())
+    return float((liq & sel).sum()) / n if n else 0.0
+
+
+def view_axis_angle(container, pts, valid, c_top: int, c_bot: int) -> float:
+    """M2: angle (deg) between the camera ray to the container and its axis from the MoGe point map
+    (median 3D point of the bottom rows -> of the rim rows, both on the near wall). ~90 = side view,
+    small = looking down the axis. NaN when depth is unusable."""
+    if pts is None:
+        return float("nan")
+    v = np.ones_like(container, bool) if valid is None else np.asarray(valid, bool)
+    H = c_bot - c_top + 1
+    band = max(2, H // 10)
+    top = np.zeros_like(container, bool); top[c_top:c_top + band] = True
+    bot = np.zeros_like(container, bool); bot[c_bot - band + 1:c_bot + 1] = True
+    P = np.asarray(pts, np.float32)
+
+    def med(sel):
+        sel = sel & container & v
+        x = P[sel]
+        x = x[np.isfinite(x).all(1)]
+        return np.median(x, 0) if len(x) >= 5 else None
+    pt, pb = med(top), med(bot)
+    if pt is None or pb is None:
+        return float("nan")
+    axis, ray = pt - pb, (pt + pb) / 2
+    na, nr = np.linalg.norm(axis), np.linalg.norm(ray)
+    if na < 1e-6 or nr < 1e-6:
+        return float("nan")
+    c = abs(float(axis @ ray) / (na * nr))
+    return float(np.degrees(np.arccos(np.clip(c, 0, 1))))

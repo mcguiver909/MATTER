@@ -162,3 +162,22 @@ def test_calibration_uses_reference_stability_like_detection():
     assert off.theta[k] > 1.0 and on.theta[k] < 1.0                   # reachable again in detection
     for kk in on.theta:                                               # the check only removes windows
         assert on.n_windows[("theta",) + kk] <= off.n_windows[("theta",) + kk]
+
+
+def test_level_channel_split_makes_mixed_window_unknown():
+    import numpy as np
+    from matter.engine.series import ObjSeries
+    from matter.engine.core import norm_delta, rel_delta
+    from matter.engine.series import Rel
+    t = np.arange(0, 2.0, 0.1)
+    q = np.where(t < 1.0, 0.6, 0.3).astype(np.float32)
+    ch = np.array(["abs" if x < 1.0 else "rel" for x in t], dtype=object)
+    z = np.ones_like(t, dtype=np.float32)
+    mk = lambda c: ObjSeries("v", "cup#1", "liquid", t, q, z, z > 0, z, z, chan=c)
+    assert np.isnan(norm_delta(mk(ch), 0.5, 1.5, 1.0, None, "level"))           # abs -> rel: Unknown
+    assert abs(norm_delta(mk(None), 0.5, 1.5, 1.0, None, "level") + 0.3) < 1e-6  # switch off: old behaviour
+    assert abs(norm_delta(mk(ch), 1.1, 1.5, 0.4, None, "level")) < 1e-6         # same channel: measured
+    cfg = {"interaction": {"v6_window_s": 0.3, "v6_search_s": 0.6}}
+    r = Rel("pour", 0, 0.9, 1.1, 1.0)
+    assert np.isnan(rel_delta(mk(ch), r, cfg, "level"))
+    assert abs(rel_delta(mk(None), r, cfg, "level") + 0.3) < 1e-6

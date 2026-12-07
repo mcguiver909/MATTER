@@ -1,6 +1,7 @@
 """Fusion head F on frozen VideoMAE features + auxiliary vectors; 3 seeds, early stopping on val AUROC.
 All models share F and differ only in the auxiliary vector (plan §4.4, §5.1):
   M0 (none)  M0+Cap (512)  M0+Qual (8)  M0+Raw-q (21)  M0+Raw-q+ (48)  M3 (41, R-mat)  M4 (41, R-full)
+  M0+Liq (1, liquid track present; main liquid control)  M0+Mat4 (4, material presence; supplementary)
   M4 ablations (plan §5.3): -mat, -I, -V6, -Unknown, -cam (feature variants) and -focal (BCE loss)
   --sizes: classifier-size check (projection, hidden) ∈ {(32,128), (64,256), (128,256)} on M4
   --task e4: same models on E4 labels with the E4 VideoMAE features ((P + HN) vs CN)
@@ -29,9 +30,10 @@ y_of = (lambda d: (d.subset == "P").to_numpy(float)) if a.task == "e3" else (lam
 X = {s: V[V.split == s] for s in ("train", "val", "test")}
 MODELS = {"M0": None, "M0+Cap": "cap", "M0+Qual": "qual", "M0+Raw-q": "raw_q", "M0+Raw-q+": "raw_q_plus",
           "M3": "m3", "M4": "matter", "M4-mat": "abl_nomat", "M4-I": "abl_noI", "M4-V6": "abl_noV6",
-          "M4-Unknown": "abl_nounknown", "M4-cam": "abl_nocam", "M4-focal": "matter"}
+          "M4-Unknown": "abl_nounknown", "M4-cam": "abl_nocam", "M4-focal": "matter",
+          "M0+Liq": "liq1", "M0+Mat4": "mat4"}
 if a.models == "required":
-    MODELS = {k: MODELS[k] for k in ("M0", "M4", "M0+Raw-q+")}
+    MODELS = {k: MODELS[k] for k in ("M0", "M4", "M0+Raw-q+", "M0+Liq")}
 elif a.models != "all":
     MODELS = {k: MODELS[k] for k in a.models.split(",")}
 runs = [(n, key, None) for n, key in MODELS.items() if key is None or key in fr.files]

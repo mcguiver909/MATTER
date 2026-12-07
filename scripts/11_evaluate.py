@@ -119,7 +119,8 @@ for task in TASKS:
                     ("R-mat-obs", "R-agn"), ("R-mat", "R-mat-obs"), ("R-pvb-cal", "R-pvb"),
                     ("M4", "M0"), ("M4", "M0+Raw-q+"), ("M4", "M0+Raw-q"), ("M4", "M0+Cap"), ("M4", "M0+Qual"),
                     ("M4", "M3"), ("M4", "M4-mat"), ("M4", "M4-I"), ("M4", "M4-V6"), ("M4", "M4-Unknown"),
-                    ("M4", "M4-cam"), ("M4", "M4-focal"), ("R-full", "M0"), ("R-full", "M4")}
+                    ("M4", "M4-cam"), ("M4", "M4-focal"), ("R-full", "M0"), ("R-full", "M4"),
+                    ("M4", "M0+Liq"), ("M4", "M0+Mat4"), ("R-full-cnhn", "R-full")}
             for (x, z), d in diffs.items():
                 if (x, z) in keep or (z, x) in keep:
                     if (z, x) in keep:

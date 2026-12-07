@@ -20,6 +20,9 @@ from matter.engine.rules import AGN_ALPHA_GRID, AGN_FIXED_ALPHA, calibrate_pvb_c
 p = parser(__doc__)
 p.add_argument("--bootstrap", type=int, default=1000)
 p.add_argument("--crossfit", action="store_true")
+p.add_argument("--secondary", action="store_true",
+               help="G1 (12/07 §4): also a supplementary material θ on CN+HN train, same minimum rules "
+                    "-> thresholds_mat_cnhn.pkl / .csv (main results keep CN-train)")
 a, cfg = setup(p)
 V = videos(cfg)
 scene_of = dict(zip(V.video_id, V.scene))
@@ -71,4 +74,15 @@ else:
     pickle.dump({s: i for i, f in enumerate(folds) for s in f}, open(out / "crossfit_folds.pkl", "wb"))
     fit(cn_train)                     # train-only set still used for test scoring
     (out / "method.txt").write_text("cross-fitting over train+val CN (2 scene folds) for τ_video; CN-train for test\n")
+if a.secondary:
+    ids = V[V.subset.isin(["CN", "HN"]) & (V.split == "train")].video_id
+    data2 = load_all_series(cfg, ids)
+    ser2 = [o for d in data2.values() for o in d["objs"]]
+    th2 = calibrate(ser2, scene_of, cfg, n_boot=0)
+    pickle.dump(th2, open(out / "thresholds_mat_cnhn.pkl", "wb"))
+    pd.DataFrame([dict(kind=k[0], key="|".join(map(str, k[1:])), scenes=n, windows=th2.n_windows.get(k),
+                       value=getattr(th2, k[0]).get(k[1:]) if hasattr(th2, k[0]) else None)
+                  for k, n in th2.n_scenes.items()]).to_csv(out / "thresholds_mat_cnhn.csv", index=False)
+    print(f"[CN+HN-train secondary] {len(data2)} videos; θ",
+          {"|".join(map(str, k)): round(v, 4) for k, v in th2.theta.items()})
 print("sample-count table ->", out / "sample_counts.csv")

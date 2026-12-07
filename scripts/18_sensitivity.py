@@ -1,4 +1,7 @@
-"""Sensitivity of R-full (plan §5.3), two stages:
+"""Sensitivity of R-full (plan §5.3).
+  registered (default since 12/07, pre-registration §8 M09): minimum scenes for θ 10 / 50 (main 20) and
+                     α 0.005 / 0.05 (main 0.01) only
+  --adjacent / --full: the older two stages below (not run for the course report)
   stage 1 (default): adjacent values only — W_s 0.25 / 0.75 s, W_g 1 / 2 s, V6 duration 1.5 / 3 s,
                      α 0.005 / 0.05 — does the main result flip?
   stage 2 (--full):  W_s ∈ {0.25, 0.5, 0.75, 1.0}, W_g ∈ {1, 1.5, 2, 3}, V6 ∈ {1.5, 2, 3}, α ∈ {0.005, 0.01, 0.05},
@@ -19,6 +22,7 @@ from matter.eval.metrics import auroc, unknown_as_zero, threshold_at_fpr, operat
 
 p = parser(__doc__)
 p.add_argument("--full", action="store_true")
+p.add_argument("--adjacent", action="store_true", help="older stage 1 grid (windows, V6, α)")
 a, cfg0 = setup(p)
 V = videos(cfg0)
 V = V[V.subset.isin(EVAL_SUBSETS)]
@@ -74,12 +78,16 @@ def with_cfg(**kw):
             c["interaction"]["v6_min_cause_s"] = v
         elif k == "alpha":
             c["engine"]["alpha"] = v
+        elif k == "min_scenes":
+            c["engine"]["min_scenes_theta"] = v
     return c
 
 
 base = objs_with()
 rows = [run("baseline", cfg0, base)]
-grid = dict(Ws=[0.25, 0.75], Wg=[1.0, 2.0], v6=[1.5, 3.0], alpha=[0.005, 0.05])
+grid = dict(min_scenes=[10, 50], alpha=[0.005, 0.05])           # registered (§8 M09)
+if a.adjacent:
+    grid = dict(Ws=[0.25, 0.75], Wg=[1.0, 2.0], v6=[1.5, 3.0], alpha=[0.005, 0.05])
 if a.full:
     grid = dict(Ws=[0.25, 0.75, 1.0], Wg=[1.0, 2.0, 3.0], v6=[1.5, 3.0], alpha=[0.005, 0.05])
 for k, vals in grid.items():
@@ -95,5 +103,6 @@ if a.full:
 df = pd.DataFrame(rows)
 b = df.iloc[0]
 df["dAUROC"] = df.AUROC - b.AUROC
-df.to_csv(wd(cfg0, "results") / f"sensitivity_{'full' if a.full else 'adjacent'}.csv", index=False)
+tag = "full" if a.full else ("adjacent" if a.adjacent else "registered")
+df.to_csv(wd(cfg0, "results") / f"sensitivity_{tag}.csv", index=False)
 print(df.round(3).to_string())

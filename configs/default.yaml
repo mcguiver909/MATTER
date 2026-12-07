@@ -79,6 +79,17 @@ measure:
   container_gap_iou: 0.7
   topdown_gap: 0.2                            # liquid ends > 20% of the container height above its bottom -> seen from above
   tilt_min_solidity: 0.92                     # tilt judged only on an uncut, unoccluded (convex enough) container mask
+  # 12/07 pre-registration §3 / RUNBOOK M1-M4 (adopted or not on 12/11 by the human-reference criteria, §7.1)
+  material_source: noun_table                 # M1: caption nouns outside the lexicon -> docs/noun_materials.csv (clip = old CLIP crop)
+  noun_table: docs/noun_materials.csv
+  level_channel_split: true                   # M4: per-sample level channel; a window across abs/rel -> Unknown
+  occlusion_depth: false                      # M3: occluder only if in front by depth; supports ignored; hand only over the surface line
+  occlusion_depth_margin: 0.02                #     in front = depth smaller by > 2%
+  observability: false                        # M2: level Unknown for steep views, shallow containers, short surface lines, no liquid column
+  obs_view_min_deg: 40                        #     camera ray vs container axis below this -> steep_view
+  obs_shallow_ratio: 0.35                     #     container height / rim width below this -> shallow
+  obs_surface_colfrac: 0.4                    #     surface line over < 40% of the container columns -> short_surface
+  obs_column_fill: 0.5                        #     liquid covers < 50% between surface and bottom -> no_column
 
 interaction:
   pour_min_stream_s: 0.3      # stream connecting source and sink (plan §4.2)

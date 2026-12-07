@@ -35,7 +35,7 @@ def val_auc(name, fam, tc):
 
 
 def cn_val_scores(name, fam, tc):
-    if folds is None:
+    if folds is None or f"{fam}_fold0" not in TH:
         res = run_variant(name, {v: objs[v] for v in cnval.video_id}, TH[fam], cfg, tc)
         return [res[v]["score"] for v in cnval.video_id]
     sc = []
@@ -48,6 +48,8 @@ def cn_val_scores(name, fam, tc):
 rows, chosen, events, confs = [], {}, {}, {}
 engines = {"R-agn": [f"agn@{al}" for al in AGN_ALPHA_GRID], "R-agn-strict": ["agn_strict"], "R-agn-loose": ["agn_loose"],
            "R-mat-obs": ["pooled"], "R-mat": ["mat"], "R-full": ["mat"]}
+if "mat_cnhn" in TH:                                  # G1 (supplementary): θ from CN+HN train (06 --secondary)
+    engines["R-full-cnhn"] = ["mat_cnhn"]
 for name, fams in engines.items():
     best = max(((fam, tc, val_auc(name, fam, tc)) for fam in fams for tc in tau_grid), key=lambda x: x[2])
     fam, tc, auc = best
