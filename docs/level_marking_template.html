@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>MATTER 수위 창 표시</title>
+<script src="windows.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Malgun Gothic",sans-serif;background:#f4f5f7;color:#1f2933}
+header{padding:10px 16px;background:#fff;border-bottom:1px solid #d9dde3;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+header b{font-size:17px}.prog{color:#52606d}
+main{display:grid;grid-template-columns:1fr 1fr 300px;gap:12px;padding:12px}
+.pane{background:#fff;border:1px solid #d9dde3;border-radius:8px;padding:8px}
+.pane h3{margin:2px 0 6px;font-size:15px}canvas{width:100%;cursor:crosshair;border-radius:4px;display:block}
+.side{background:#fff;border:1px solid #d9dde3;border-radius:8px;padding:12px;font-size:14px;line-height:1.5}
+button{font:inherit;padding:6px 10px;border-radius:6px;border:1px solid #9aa5b1;background:#fff;cursor:pointer}
+button.pri{background:#1f6feb;color:#fff;border-color:#1f6feb}button.warn{background:#fdecea;border-color:#d9534f}
+.step{font-weight:600}.val{font-size:20px;font-weight:700}select,input[type=text]{font:inherit;width:100%;padding:4px}
+.help{font-size:13px;color:#3e4c59;background:#f7f8fa;border-radius:6px;padding:8px;margin-top:8px}
+.done{color:#1a7f37}.tag{display:inline-block;padding:1px 6px;border-radius:4px;background:#eef2f7;font-size:12px}
+</style></head><body>
+<header><b>수위 창 표시</b><span class="prog" id="prog"></span>
+<span>표시자 <input type="text" id="who" style="width:90px" placeholder="이름"></span>
+<button onclick="go(-1)">◀ 이전</button><button onclick="go(1)">다음 ▶</button>
+<button onclick="nextTodo()">안 한 창으로</button><button class="pri" onclick="exportCsv()">CSV 저장</button></header>
+<main>
+<div class="pane"><h3>시작 <span id="ta"></span></h3><canvas id="ca"></canvas></div>
+<div class="pane"><h3>끝 <span id="tb"></span></h3><canvas id="cb"></canvas></div>
+<div class="side">
+<div><span class="tag" id="wid"></span> <span id="vname"></span></div>
+<div>대상: <b id="obj"></b> (노란 상자 안의 액체와 그 용기)</div>
+<hr>
+<div class="step" id="stepA"></div><div class="step" id="stepB"></div>
+<div style="margin-top:8px">h/H 시작 <span class="val" id="ha">–</span> · 끝 <span class="val" id="hb">–</span></div>
+<div>Δ(h/H) <span class="val" id="dh">–</span></div>
+<div style="margin-top:8px"><button onclick="resetPts()">점 다시 찍기</button></div>
+<hr>
+<div><b>읽을 수 없음</b> (점을 찍지 않고 사유만 고름)</div>
+<select id="why" onchange="setWhy()">
+<option value="">— 읽을 수 있음 —</option>
+<option>대상이 액체·용기가 아님</option>
+<option>수면선이 안 보임 (위에서 봄·반사·불투명)</option>
+<option>바닥이나 상단이 안 보임</option>
+<option>손·물체가 수면선을 가림</option>
+<option>두 시점의 용기가 다름·기울임·카메라 이동</option>
+<option>기타</option></select>
+<div style="margin-top:6px">메모 <input type="text" id="note" oninput="save()"></div>
+<div class="help"><b>표시 방법</b> (두 그림 각각, 같은 쪽 측벽에서)<br>
+① 용기 <b>안쪽 바닥</b> → ② 용기 <b>상단(테두리)</b> → ③ <b>수면선</b>을 차례로 클릭.<br>
+비스듬해도 같은 측벽을 따라 찍으면 그 축으로 계산해요.<br>
+한쪽이라도 읽을 수 없으면 아래 사유를 고르세요.<br>
+진행은 이 브라우저에 자동 저장돼요. 끝나면 <b>CSV 저장</b>.</div>
+</div></main>
+<script>
+const KEY='matter_level_marks_v1';let S={};try{S=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){S={}}
+let i=0;const imgs={},NAMES=['바닥','상단','수면선'];
+function save(){const w=WINDOWS[i].wid;S[w]=S[w]||{};S[w].note=document.getElementById('note').value;
+ try{localStorage.setItem(KEY,JSON.stringify(S));localStorage.setItem(KEY+'_who',document.getElementById('who').value)}catch(e){}}
+function cur(){const w=WINDOWS[i].wid;S[w]=S[w]||{a:[],b:[],why:'',note:''};S[w].a=S[w].a||[];S[w].b=S[w].b||[];return S[w]}
+function hH(p){if(!p||p.length<3)return null;const[b,t,s]=p;const vx=t[0]-b[0],vy=t[1]-b[1],L=vx*vx+vy*vy;if(L<1)return null;
+ return((s[0]-b[0])*vx+(s[1]-b[1])*vy)/L}
+function draw(end){const c=document.getElementById('c'+end),im=imgs[end];if(!im||!im.complete)return;
+ c.width=im.naturalWidth;c.height=im.naturalHeight;const g=c.getContext('2d');g.drawImage(im,0,0);
+ const pts=cur()[end],col=['#e8590c','#2f9e44','#1c7ed6'];
+ pts.forEach((p,k)=>{g.fillStyle=col[k];g.beginPath();g.arc(p[0],p[1],7,0,7);g.fill();g.fillStyle='#fff';g.font='bold 16px sans-serif';g.fillText(NAMES[k],p[0]+9,p[1]-9)});
+ if(pts.length>=2){g.strokeStyle='#2f9e44';g.lineWidth=2;g.beginPath();g.moveTo(...pts[0]);g.lineTo(...pts[1]);g.stroke()}}
+function render(){const W=WINDOWS[i],m=cur();
+ document.getElementById('prog').textContent=`${i+1} / ${WINDOWS.length} · 완료 ${WINDOWS.filter(w=>isDone(w.wid)).length}`;
+ document.getElementById('wid').textContent=W.wid;document.getElementById('vname').textContent=W.video;
+ document.getElementById('obj').textContent=W.obj;document.getElementById('ta').textContent=`(${W.t_a}s)`;
+ document.getElementById('tb').textContent=`(${W.t_b}s)`;document.getElementById('why').value=m.why||'';
+ document.getElementById('note').value=m.note||'';
+ for(const e of['a','b']){const im=new Image();im.onload=()=>draw(e);im.src=W['file_'+e];imgs[e]=im}
+ upd()}
+function upd(){const m=cur(),ha=hH(m.a),hb=hH(m.b);
+ document.getElementById('prog').textContent=`${i+1} / ${WINDOWS.length} · 완료 ${WINDOWS.filter(w=>isDone(w.wid)).length}`;
+ const st=(p,n)=>m.why?'<span class="done">읽을 수 없음으로 표시</span>':(p.length>=3?`<span class="done">${n} 완료</span>`:`${n}: 다음에 찍을 점 → <b>${NAMES[p.length]}</b>`);
+ document.getElementById('stepA').innerHTML=st(m.a,'시작');document.getElementById('stepB').innerHTML=st(m.b,'끝');
+ document.getElementById('ha').textContent=ha==null?'–':ha.toFixed(3);document.getElementById('hb').textContent=hb==null?'–':hb.toFixed(3);
+ document.getElementById('dh').textContent=(ha!=null&&hb!=null)?(hb-ha).toFixed(3):'–'}
+function isDone(w){const m=S[w];return!!m&&(!!m.why||((m.a||[]).length>=3&&(m.b||[]).length>=3))}
+for(const e of['a','b']){document.getElementById('c'+e).addEventListener('click',ev=>{const m=cur();if(m.why||m[e].length>=3)return;
+ const c=ev.target,r=c.getBoundingClientRect();m[e].push([(ev.clientX-r.left)*c.width/r.width,(ev.clientY-r.top)*c.height/r.height]);
+ save();draw(e);upd()})}
+function resetPts(){const m=cur();m.a=[];m.b=[];save();draw('a');draw('b');upd()}
+function setWhy(){const m=cur();m.why=document.getElementById('why').value;if(m.why){m.a=[];m.b=[]}save();draw('a');draw('b');upd()}
+function go(d){save();i=Math.max(0,Math.min(WINDOWS.length-1,i+d));render()}
+function nextTodo(){save();for(let k=1;k<=WINDOWS.length;k++){const j=(i+k)%WINDOWS.length;if(!isDone(WINDOWS[j].wid)){i=j;render();return}}alert('모두 완료!')}
+function exportCsv(){save();const who=document.getElementById('who').value||'';
+ const head=['wid','video','obj','t_a','t_b','readable','reason','hH_a','hH_b','dhH','a_bottom_x','a_bottom_y','a_top_x','a_top_y','a_surf_x','a_surf_y','b_bottom_x','b_bottom_y','b_top_x','b_top_y','b_surf_x','b_surf_y','note','who'];
+ const q=v=>{v=v==null?'':String(v);return/[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+ const lines=[head.join(',')];for(const W of WINDOWS){const m=S[W.wid]||{a:[],b:[],why:'',note:''},a=m.a||[],b=m.b||[];
+  const ha=hH(a),hb=hH(b),done=isDone(W.wid);const xy=p=>[0,1,2].flatMap(k=>p[k]?[p[k][0].toFixed(1),p[k][1].toFixed(1)]:['','']);
+  lines.push([W.wid,W.video,W.obj,W.t_a,W.t_b,!done?'':(m.why?'N':'Y'),m.why||'',ha==null?'':ha.toFixed(4),hb==null?'':hb.toFixed(4),
+   (ha!=null&&hb!=null)?(hb-ha).toFixed(4):'',...xy(a),...xy(b),m.note||'',who].map(q).join(','))}
+ const blob=new Blob(['﻿'+lines.join('\n')],{type:'text/csv'});const u=URL.createObjectURL(blob);
+ const el=document.createElement('a');el.href=u;el.download=`level_marks_${who||'noname'}.csv`;el.click()}
+try{document.getElementById('who').value=localStorage.getItem(KEY+'_who')||''}catch(e){}
+document.getElementById('who').addEventListener('input',save);render();
+</script></body></html>
