@@ -81,6 +81,8 @@ if __name__ == "__main__":
     p.add_argument("--W", type=float, default=0.5)
     p.add_argument("--per", type=int, default=6, help="windows per video")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--subset", default="CN")
+    p.add_argument("--split", default="train")
     a, cfg = setup(p)
     import cv2  # noqa: E402
 
@@ -90,6 +92,8 @@ if __name__ == "__main__":
     V = videos(cfg)
     V["short"] = V["filename"].astype(str).str.slice(0, 40) if "filename" in V else V.video_id
     sel = V[V.short.isin(names) | V.video_id.isin(names)]
+    # one file name can belong to several index rows; keep only the processed CN-train ones (never val/test here)
+    sel = sel[(sel["subset"] == a.subset) & (sel["split"] == a.split)]
     missing = set(names) - set(sel.short) - set(sel.video_id)
     if missing:
         print("not found in the index:", sorted(missing))
@@ -103,7 +107,7 @@ if __name__ == "__main__":
         sf = next((g for g in (ser_dir / f"{vid}.pkl", ser_dir / f"{vid}.pkl.gz") if g.exists()), None)
         rf = next((g for g in (raw_dir / f"{vid}.pkl", raw_dir / f"{vid}.pkl.gz") if g.exists()), None)
         if sf is None or rf is None:
-            print("skip (no series or raw):", vid)
+            print("skip (not processed):", vid)
             continue
         d, P = load(sf), load(rf)
         if "tracks" not in P:
