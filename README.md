@@ -14,9 +14,10 @@ Video generators often draw a scene that looks right while the **amount** of wha
 vanishes from a hand, water pours into a cup whose level never rises, a block reappears from nowhere.
 **MATTER** finds these material-conservation violations and reports **which object, when, and how**.
 
-It needs no training. Frozen perception models give each object a quantity that suits its material: relative
-volume a³ for rigid objects, fill level h/H for liquids in containers. Detected interactions (pouring, wiping,
-cutting) set how much change is *admissible*. Anything outside that range becomes an event:
+The audit itself is not trained. Frozen perception models give each object a quantity that suits its material:
+relative volume a³ for rigid objects, fill level h/H for liquids in containers. Detected interactions (pouring, wiping,
+cutting) set how much change is *admissible*. Anything outside that range becomes an event
+(output format; the values are illustrative):
 
 ```
 violation  (cup / liquid)   V6  "poured for 3.0 s, level did not rise"   t = 5.3 s   Z = 2.9   C = 0.81
@@ -34,7 +35,8 @@ violation  (cup / liquid)   V6  "poured for 3.0 s, level did not rise"   t = 5.3
 - **Calibrated, not tuned.** Every threshold is a quantile of violation-free videos, with a minimum number of
   source scenes and bootstrap CIs. Weak evidence is reported as *Unknown*, not as "fine".
 - **Drop-in evidence for learned models.** A 41-d summary plugs into a VideoMAE-B classifier (M4) and is
-  compared against the plain VideoMAE baseline (M0) and information-matched controls.
+  compared against the plain VideoMAE baseline (M0) and information-matched controls. VideoMAE-B and the fusion
+  head are the only trained parts; training-video features are cross-fitted so M4 does not see overfit features.
 
 ## Installation
 
@@ -77,18 +79,25 @@ S="--set paths.videos=/data/physion_eval/videos paths.metadata=/data/physion_eva
 | 2 | `python scripts/02b_llm_statement_labels.py $S` | label each expert sentence (conservation? pattern? material?) with a local LLM |
 |   | `python scripts/02_labels_and_splits.py $S` | subsets P / P-unknown / P-out / HN / CN / U, 70/10/20 split by source scene |
 | 3 | `python scripts/04_extract.py $S --only configs/pilot16.txt`<br>`python scripts/12_pilot_cards.py $S` | pilot run: 16 videos, result cards per module |
-|   | `python scripts/04_extract.py $S --shard g --nshards 4` (one per GPU) | full extraction, about 2,500 videos with the default `data.subset_max` caps (settings are frozen at the first full run) |
+|   | `python scripts/04_extract.py $S --shard g --nshards 4` (one per GPU) | full extraction: 3,231 videos (all P and CN, 602 HN sampled by source scene); SAM tracking fails on 42, so 3,189 remain |
+|   | `python scripts/05_remeasure.py $S --workers 16` | re-measure from the stored perception output (about 160 min on CPU) |
 |   | `python scripts/05b_resolve_p_unknown.py $S` | assign "material not stated" violations from the materials seen in the video |
 | 4 | `python scripts/06_calibrate.py $S` | thresholds from violation-free training videos, plus a per-combination sample-count table |
 | 5 | `python scripts/07_run_rules.py $S` | rule engines and baselines; τ_C and τ_video chosen on validation |
-| 6 | `python scripts/08_build_features.py $S --caption`<br>`python scripts/09_train_videomae.py $S --task e3` (and `--task e4`)<br>`python scripts/10_train_fusion.py $S` (and `--task e4`) | features, VideoMAE-B fine-tuning, fusion models (3 seeds) |
-| 7 | `python scripts/11_evaluate.py $S --gt-events work/results/gt_events_test.csv` | test-set report, run once |
+| 6 | `python scripts/08_build_features.py $S --caption` | MATTER (41-d), caption, quality and raw-quantity features |
+|   | `python scripts/09_train_videomae.py $S --task e3` | VideoMAE-B fine-tuning on the full training split (M0; features of val / test) |
+|   | `python scripts/09_train_videomae.py $S --task e3 --fold k` for k = 0…4<br>`python scripts/09b_crossfit_features.py $S --task e3` | cross-fitted training features: each scene fold comes from a model that did not see it |
+|   | `python scripts/10_train_fusion.py $S --vfeat-tag cf` | fusion models on the cross-fitted features (main; 3 seeds) |
+| 7 | `python scripts/11_evaluate.py $S --fusion-tag cf --gt-events work/results/gt_events_test.csv` | test-set report, run once |
 
 Optional analyses: `13_stress_test.py` (known-answer perturbations), `14_error_attribution.py` (cause of each
 event), `17_build_gt_events.py` (event ground truth for E5), `18_sensitivity.py`, `19_diagnostics.py`
 (generator × material × pattern, best-of-N), `20_real_videos.py` (false alarms on real footage).
 
-Step-by-step server checklist (Korean): [docs/RUN_GPU.md](docs/RUN_GPU.md).
+Our subsets and splits (video ids only, no text) are exported by `23_export_splits.py` to
+`data/physion_eval_splits.csv`, so the same P / HN / CN sets and scene-level splits can be used without re-running
+the LLM labels. Step-by-step server checklist (Korean): [docs/RUN_GPU.md](docs/RUN_GPU.md); pre-registered
+reports: [docs/PREREGISTRATION_1207.md](docs/PREREGISTRATION_1207.md); schedule: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 Long jobs survive a dropped SSH connection inside `tmux` (`tmux new -s matter`, detach with `Ctrl-b d`).
 
@@ -108,6 +117,21 @@ E5 event-level matching (time / pattern / object). The main metric is AUROC, wit
 validation, and scene-level bootstrap CIs. Rule engines are scored on the full test set (Unknown = no evidence)
 and on their common evaluable subset.
 
+## What we wrote and what we reuse
+
+| Component | Origin (pinned) | What we did | Files |
+|---|---|---|---|
+| SAM 3.1 | facebookresearch/sam3 @ 31cb7e6 | wrapped; patched to expose the tracker's per-frame score; per-frame detector to fit 24 GB | `matter/perception/sam3_tracker.py` |
+| MoGe-3 | microsoft/MoGe @ 74fbce0 | used as is (point maps) | `matter/perception/geometry.py` |
+| RAFT | torchvision | used as is | `matter/perception/flow.py` |
+| DINOv2-S, CLIP B/32 | Hugging Face | used as is (ID re-linking; caption embeddings, material fallback) | `matter/perception/reid.py` |
+| VideoMAE-B | MCG-NJU/videomae-base | fine-tuned (layer decay, drop path added), cross-fitted features | `matter/models/videomae.py`, `scripts/09*` |
+| PVBench | commit 2fe76a9 | R09 / R21 checks re-implemented for the R-pvb baseline | `matter/engine/rules.py` |
+| Qwen3-8B | Hugging Face | used as is for label extraction and the noun-material draft | `matter/data/llm_labels.py`, `matter/data/noun_materials.py` |
+| everything else | — | written by us: measurement, interactions, admissible change, V1–V6, calibration, features, fusion head, evaluation, scripts | `matter/measure`, `matter/engine`, `matter/features.py`, `matter/models/fusion.py`, `matter/eval`, `matter/pipeline.py`, `scripts/` |
+
+Licences and sources: [THIRD_PARTY.md](THIRD_PARTY.md).
+
 ## Repository layout
 
 ```
@@ -120,11 +144,11 @@ matter/
   eval/         AUROC / AP / operating point, event matching, scene bootstrap
   pipeline.py   video -> per-object series      features.py   fixed-length summaries
   diagnostics.py   stress tests and evidence for error analysis
-scripts/        numbered steps 00–20 and the demo
+scripts/        numbered steps 00–23 and the demo
 tools/          review_viewer.html (label check), annotate.html (optional measurement marks)
 configs/        default.yaml, pilot list, excluded files
 tests/          CPU tests on synthetic data (python -m pytest)
-docs/           PLAN_AUDIT.md (plan item -> code), figures
+docs/           RUNBOOK.md (schedule), PREREGISTRATION_1207.md, MEASURE_FIX_PLAN.md, RUN_GPU.md, PLAN_AUDIT.md (12/4), figures
 ```
 
 ## Notes
@@ -133,10 +157,11 @@ docs/           PLAN_AUDIT.md (plan item -> code), figures
   confidence. The wrapper exposes the tracker's per-frame score and uses it as tracking confidence.
 - **Labels.** Physion-Eval provides "physics violation: yes / no" and a free-text expert explanation. Whether a
   violation concerns *conservation*, and of which material, is extracted from that text by a local LLM. A
-  40-sentence human check (`02c_check_sheet.py`, `tools/review_viewer.html`) reports its accuracy.
+  human check reports its accuracy: 40 sentences by one annotator, then 200 sentences by a second annotator
+  (`02d_label_sheet_200.py`, `15_review_stats.py`).
 - **Excluded file.** One Kling 2.5 video is truncated to 1.25 s (`configs/bad_videos.txt`).
-- **Not yet run on GPU.** The perception wrappers follow the official code at the pinned commits. The CPU tests
-  cover measurement, interactions, engine, features, evaluation and script wiring on synthetic data.
+- **Runs.** Perception ran on 4× RTX 3090 for 3,231 videos (42 SAM tracking failures). The CPU tests cover
+  measurement, interactions, engine, features, evaluation and script wiring on synthetic data.
 
 ## Acknowledgements and licences
 

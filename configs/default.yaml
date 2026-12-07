@@ -1,4 +1,4 @@
-# MATTER default configuration (values follow experiment plan v3.13)
+# MATTER default configuration (experiment plan v3.16; later changes are dated in the comments and docs/PREREGISTRATION_1207.md)
 # Every threshold that is *calibrated* is computed from data (scripts/06_calibrate.py);
 # values here are starting points or fixed operating definitions.
 
@@ -12,10 +12,10 @@ data:
   split_ratio: [0.7, 0.1, 0.2]                # train / val / test, by source scene
   seed: 0
   subset_max:                                 # v3.15 time budget ("do not handle a large-scale problem"):
-    P: null                                   #   all ~1,100 conservation violations (positives are scarce)
+    P: null                                   #   all 1,805 conservation violations (positives are scarce)
     P_unk: 0                                  #   "material not stated" violations skipped (~650)
     HN: 600                                   #   other physics errors, sampled by source scene (of ~5,400)
-    CN: null                                  #   all ~820 clean videos (calibration needs them)
+    CN: null                                  #   all 824 clean videos (calibration needs them)
                                               # rest -> subset <name>_rest, never extracted / trained / evaluated;
                                               # remove this block for the full plan-v3.14 range (~8,000 videos)
   dev_video_lists:                            # pilot / dev videos: their whole scene goes to train/val

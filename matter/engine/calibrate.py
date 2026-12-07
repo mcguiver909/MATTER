@@ -203,7 +203,10 @@ def count_table(series: list[ObjSeries], scene_of: dict, cfg: dict) -> list[dict
             if r.kind == "pour" and D >= cfg["interaction"]["v6_min_cause_s"]:
                 acc[("delta_min", s.material, proxy, duration_bin(D), "sink" if r.sign > 0 else "source")].add(sc)
     E = cfg["engine"]
+    # scene counts only (series with >= 2 measured samples). θ also needs min_windows_theta usable windows, which this
+    # table does not count: whether a key passed is in thresholds_mat.csv (scenes, windows, value), not here.
     return [dict(key="|".join(map(str, k)), scenes=len(v),
-                 minimum=E["min_scenes_theta"] if k[0] == "theta" else E["min_scenes_other"],
-                 ok=len(v) >= (E["min_scenes_theta"] if k[0] == "theta" else E["min_scenes_other"]))
+                 min_scenes=E["min_scenes_theta"] if k[0] == "theta" else E["min_scenes_other"],
+                 scenes_ok=len(v) >= (E["min_scenes_theta"] if k[0] == "theta" else E["min_scenes_other"]),
+                 min_windows=E.get("min_windows_theta", 0) if k[0] == "theta" else 0)
             for k, v in sorted(acc.items(), key=str)]
