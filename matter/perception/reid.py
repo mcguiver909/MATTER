@@ -51,4 +51,5 @@ class ClipMaterial:
         x = self.proc(text=texts, return_tensors="pt", padding=True, truncation=True).to(self.device)
         with self.torch.inference_mode():
             e = self.model.get_text_features(**x)
+        e = getattr(e, "pooler_output", e)      # transformers 5 returns BaseModelOutputWithPooling (projected embeds)
         return self.torch.nn.functional.normalize(e, dim=-1).cpu().numpy()
