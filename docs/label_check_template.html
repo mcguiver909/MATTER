@@ -1,0 +1,82 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>MATTER 라벨 확인 __N__ (__WHO__)</title>
+<style>
+body{font-family:"Malgun Gothic",system-ui,sans-serif;margin:0;background:#f4f5f7;color:#222}
+header{background:#1f3864;color:#fff;padding:10px 18px;display:flex;gap:16px;align-items:center}
+header b{font-size:17px}.prog{flex:1;height:8px;background:#ffffff40;border-radius:4px;overflow:hidden}.prog div{height:100%;background:#ffd966}
+main{display:grid;grid-template-columns:1.1fr 1fr;gap:16px;padding:16px;max-width:1500px;margin:auto}
+.card{background:#fff;border-radius:10px;padding:16px;box-shadow:0 1px 3px #0002}
+video{width:100%;border-radius:8px;background:#000}.ko{font-size:21px;line-height:1.65;margin:4px 0 10px}
+.en{font-size:13px;color:#666;line-height:1.5;border-top:1px solid #eee;padding-top:8px}
+.q{font-size:15px;font-weight:bold;margin:16px 0 8px}
+.ans{display:grid;grid-template-columns:1fr;gap:8px}.ans button{text-align:left;font-size:15px;padding:10px 14px;border:2px solid #ccc;border-radius:8px;background:#fff;cursor:pointer;line-height:1.5}
+.ans button b{font-size:17px}.ans button.on{border-color:#c90;background:#fff2cc}.ans small{color:#555}
+.pat{display:none;margin-top:10px}.pat button{margin:3px;padding:6px 10px;border:1px solid #bbb;border-radius:6px;background:#fff;cursor:pointer;font-size:13px}
+.pat button.on{background:#ddebf7;border-color:#2f6eb5;font-weight:bold}
+.nav{display:flex;gap:8px;margin-top:14px;align-items:center;flex-wrap:wrap}.nav button{padding:8px 14px;font-size:14px}
+kbd{background:#eee;border:1px solid #ccc;border-radius:3px;padding:0 5px;font-size:12px}.small{font-size:12px;color:#666}
+#done{display:none;background:#e2efda;border-radius:8px;padding:12px;margin-top:12px}textarea{width:100%;height:70px;font-size:12px}
+</style></head><body>
+<header><b>라벨 확인 __N__ · __WHO__</b><span id="cnt"></span><div class="prog"><div id="bar"></div></div><button id="save">결과 저장 (CSV)</button></header>
+<main>
+<div class="card"><video id="v" controls muted playsinline></video>
+ <div class="nav"><button id="seg">주석 시각 ±1초 다시</button><button id="all">처음부터 전체</button>
+ 속도 <select id="rate"><option>0.5</option><option selected>1</option></select><span class="small" id="vt"></span></div>
+ <div class="small" id="vinfo"></div>
+ <div class="small" style="margin-top:10px">영상이 안 나오면: <input type="file" id="dir" webkitdirectory> 로 <code>Downloads\videos\videos</code> 폴더를 한 번 골라 주세요.</div></div>
+<div class="card"><div class="small" id="meta"></div><div class="ko" id="ko"></div><div class="en" id="en"></div>
+ <div class="q">이 문장이 말하는 이상이 "물체나 액체의 <u>양</u>이 원인 없이 바뀐 것"인가요?</div>
+ <div class="ans">
+  <button data-a="Y"><b>Y · 네, 양이 바뀜</b> <kbd>Y</kbd><br><small>사라짐 · 갑자기 생김 · 점점 줄어듦/늘어남 · 사라졌다 다시 나타남 · 붓는데 양이 그대로</small></button>
+  <button data-a="N"><b>N · 아니요, 다른 종류의 이상</b> <kbd>N</kbd><br><small>저절로 움직임 · 서로 통과 · 모양/색/빛/그림자 · 손가락·몸 변형 · 있어야 할 효과가 없음(재·물튀김·긁힘) · 자르기/녹기처럼 원인이 보이는 변화</small></button>
+  <button data-a="U"><b>U · 모르겠음</b> <kbd>U</kbd><br><small>문장이 애매하고 영상을 봐도 판단이 안 될 때 (억지로 고르지 않기)</small></button>
+ </div>
+ <div class="pat" id="pat"><div class="small">어떤 위반인지 (선택, 안 골라도 됨)</div>
+  <button data-p="V1">V1 갑자기 줄어듦·사라짐</button><button data-p="V2">V2 갑자기 늘어남·생김</button>
+  <button data-p="V3">V3 점점 줄어듦</button><button data-p="V4">V4 점점 늘어남</button>
+  <button data-p="V5">V5 사라졌다/줄었다가 돌아옴</button><button data-p="V6">V6 붓는데 그대로</button></div>
+ <div class="nav"><button id="prev">◀ 이전 <kbd>←</kbd></button><button id="next">다음 ▶ <kbd>→</kbd></button>
+  <span class="small">답을 누르면 자동으로 다음 문장 · <kbd>Space</kbd> 재생/정지 · <kbd>R</kbd> 구간 다시</span></div>
+ <div id="done"><b>__N__개 끝!</b> "결과 저장"을 누르거나, 아래 결과 코드를 복사해서 채팅에 붙여 주세요.<textarea id="code" readonly></textarea><button id="copy">결과 코드 복사</button></div>
+</div></main>
+<script>
+const ITEMS = __ITEMS__;
+const KEY = "__KEY__";
+let ans = JSON.parse(localStorage.getItem(KEY) || "{}"), cur = 0, loop = null, files = {};
+const $ = id => document.getElementById(id), v = $("v");
+function src(it) { return files[it.file] ? URL.createObjectURL(files[it.file]) : "../videos/videos/" + it.file; }
+function show() {
+  const it = ITEMS[cur], a = ans[it.id] || {};
+  $("meta").textContent = `${cur + 1} / ${ITEMS.length} · ${it.model}` + (it.t != null ? ` · 주석 시각 ${it.t}초` : "");
+  $("ko").textContent = it.ko; $("en").textContent = it.en;
+  document.querySelectorAll(".ans button").forEach(b => b.classList.toggle("on", a.a === b.dataset.a));
+  $("pat").style.display = a.a === "Y" ? "block" : "none";
+  document.querySelectorAll(".pat button").forEach(b => b.classList.toggle("on", (a.p || []).includes(b.dataset.p)));
+  if (v.dataset.file !== it.file) { v.dataset.file = it.file; v.src = src(it); v.playbackRate = parseFloat($("rate").value);
+    v.onloadedmetadata = () => { $("vinfo").textContent = it.file; if (it.t != null) seg(); else { loop = null; v.currentTime = 0; v.play(); } };
+    v.onerror = () => { $("vinfo").textContent = "영상을 열 수 없어요 → 아래에서 videos 폴더를 골라 주세요"; }; }
+  const n = Object.values(ans).filter(x => x.a).length;
+  $("cnt").textContent = `${n} / ${ITEMS.length} 완료`; $("bar").style.width = (100 * n / ITEMS.length) + "%";
+  if (n === ITEMS.length) { $("done").style.display = "block"; $("code").value = code(); } }
+function seg() { const t = ITEMS[cur].t; if (t == null) return; loop = [Math.max(0, t - 1), t + 1.2]; v.currentTime = loop[0]; v.play(); }
+v.ontimeupdate = () => { $("vt").textContent = ` t = ${v.currentTime.toFixed(1)}s`; if (loop && v.currentTime > loop[1]) v.currentTime = loop[0]; };
+function set(a) { const id = ITEMS[cur].id; ans[id] = Object.assign(ans[id] || {}, {a}); if (a !== "Y") ans[id].p = [];
+  localStorage.setItem(KEY, JSON.stringify(ans)); if (a !== "Y" && cur < ITEMS.length - 1) cur++; show(); }
+document.querySelectorAll(".ans button").forEach(b => b.onclick = () => set(b.dataset.a));
+document.querySelectorAll(".pat button").forEach(b => b.onclick = () => { const id = ITEMS[cur].id; const p = new Set(ans[id].p || []);
+  p.has(b.dataset.p) ? p.delete(b.dataset.p) : p.add(b.dataset.p); ans[id].p = [...p]; localStorage.setItem(KEY, JSON.stringify(ans)); show(); });
+$("prev").onclick = () => { cur = Math.max(0, cur - 1); show(); }; $("next").onclick = () => { cur = Math.min(ITEMS.length - 1, cur + 1); show(); };
+$("seg").onclick = seg; $("all").onclick = () => { loop = null; v.currentTime = 0; v.play(); };
+$("rate").onchange = () => v.playbackRate = parseFloat($("rate").value);
+$("dir").onchange = e => { for (const f of e.target.files) files[f.name] = f; v.dataset.file = ""; show(); };
+document.onkeydown = e => { const k = e.key.toLowerCase();
+  if (k === "y") set("Y"); else if (k === "n") set("N"); else if (k === "u") set("U");
+  else if (e.key === "ArrowRight") $("next").click(); else if (e.key === "ArrowLeft") $("prev").click();
+  else if (e.key === " ") { e.preventDefault(); v.paused ? v.play() : v.pause(); } else if (k === "r") seg(); };
+function code() { return ITEMS.map(it => `${it.id}:${(ans[it.id] || {}).a || "-"}${((ans[it.id] || {}).p || []).join("")}`).join(" "); }
+$("copy").onclick = () => { navigator.clipboard.writeText(code()); $("copy").textContent = "복사됨"; };
+$("save").onclick = () => { const rows = ["no,사람_보존위반,사람_패턴,statement"].concat(ITEMS.map(it => {
+    const a = ans[it.id] || {}; return [it.id, a.a || "", (a.p || []).join("|"), '"' + it.en.replace(/"/g, '""') + '"'].join(","); }));
+  const b = new Blob(["﻿" + rows.join("\n")], {type: "text/csv"}); const l = document.createElement("a");
+  l.href = URL.createObjectURL(b); l.download = "__CSV__"; l.click(); };
+show();
+</script></body></html>

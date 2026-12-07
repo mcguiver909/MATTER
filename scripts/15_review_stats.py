@@ -19,6 +19,8 @@ from _common import parser, setup, wd
 p = parser(__doc__)
 p.add_argument("--check", default=None, help="llm_label_check_40.xlsx filled by a person (v3.14 default)")
 p.add_argument("--check-csv", default=None, help="CSV saved by MATTER_라벨확인_40.html (no, 사람_보존위반, statement)")
+p.add_argument("--prev-csv", default=None, help="v3.16: first checker's CSV; with --check-csv gives the two-person κ "
+                                                 "on the shared statements")
 p.add_argument("--sentences", default=None, help="optional: the 200-statement review sheet")
 p.add_argument("--videos", default=None)
 a, cfg = setup(p)
@@ -50,7 +52,8 @@ if a.check:
                             kappa=kappa(hy, ly), rule_accuracy_same_items=float((hy == ry).mean()))
 if a.check_csv:
     from _common import work_dir
-    H = pd.read_csv(a.check_csv)
+    H = pd.read_csv(a.check_csv, encoding="utf-8-sig")
+    H["statement"] = H.statement.str.strip()
     f_llm = work_dir(cfg) / "statements_llm.pkl"
     ref = pd.read_pickle(f_llm if f_llm.exists() else work_dir(cfg) / "statements.pkl")
     H = H.merge(ref.drop_duplicates("statement"), on="statement", how="left")
@@ -65,7 +68,21 @@ if a.check_csv:
         tp = int((hy & ly).sum())
         out.update(llm_accuracy=float((hy == ly).mean()), llm_precision=tp / max(ly.sum(), 1),
                    llm_recall=tp / max(hy.sum(), 1), llm_kappa=kappa(hy, ly))
-    res["check40"] = out
+        rng = np.random.default_rng(0)                      # v3.16: bootstrap 95% CIs over statements
+        bs = rng.integers(0, len(hy), (2000, len(hy)))
+        acc = [float((hy[b] == ly[b]).mean()) for b in bs]
+        kap = [kappa(hy[b], ly[b]) for b in bs]
+        out.update(llm_accuracy_ci=[float(np.quantile(acc, .025)), float(np.quantile(acc, .975))],
+                   llm_kappa_ci=[float(np.nanquantile(kap, .025)), float(np.nanquantile(kap, .975))])
+    if a.prev_csv:                                          # v3.16: two checkers on the shared statements
+        from matter.data.label_sheet import attach_statement
+        P0 = attach_statement(pd.read_csv(a.prev_csv, encoding="utf-8-sig"), ref.statement)
+        sh = H[["statement", "사람_보존위반"]].merge(P0[["statement", "사람_보존위반"]], on="statement", suffixes=("_b", "_a"))
+        both = sh[sh["사람_보존위반_a"].isin(["Y", "N"]) & sh["사람_보존위반_b"].isin(["Y", "N"])]
+        out["two_checkers"] = dict(shared=int(len(sh)), both_sure=int(len(both)),
+                                   agreement=float((both["사람_보존위반_a"] == both["사람_보존위반_b"]).mean()) if len(both) else None,
+                                   kappa=kappa(both["사람_보존위반_a"], both["사람_보존위반_b"]) if len(both) else None)
+    res[f"check{len(H)}"] = out
 if a.sentences is None:
     import json as _j
     _j.dump(res, open(wd(cfg, "results") / "review_stats.json", "w"), indent=2, ensure_ascii=False, default=float)
