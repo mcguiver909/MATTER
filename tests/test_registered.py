@@ -48,6 +48,13 @@ def test_cascade_stages_and_aurc():
     liq = make("v", "liquid", np.ones(8))
     assert ra.cascade([liq], th, 0.5, [], []) == "no_theta"
     assert ra.cascade([make("v", "rigid", np.ones(8))], th, 0.5, [], []) == "consistent"
+    # §12 (12/08): a trusted event is a violation even where the quantity has no θ or no values
+    from matter.engine.core import Event
+    ev = [Event("v", "obj#1", "liquid", "V1", 1.0, 1.5, 0.0, 3.0, 0.9, "discrete")]
+    assert ra.cascade([liq], th, 0.5, ev, []) == "violation"
+    assert ra.cascade([nan], th, 0.5, ev, []) == "violation"
+    weak = [Event("v", "obj#1", "liquid", "V1", 1.0, 1.5, 0.0, 3.0, 0.1, "discrete")]
+    assert ra.cascade([liq], th, 0.5, weak, []) == "no_theta"
     c = pd.DataFrame(dict(coverage=[0.2, 0.6, 1.0], risk=[0.1, 0.2, 0.3]))
     assert abs(ra.aurc(c) - 0.2) < 1e-9
 

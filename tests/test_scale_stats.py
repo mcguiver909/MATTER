@@ -20,6 +20,13 @@ def test_scale_stats_counts_units(tmp_path):
     for v in ("a", "b"):
         o = make(v, "liquid", q, rels=[Rel("pour", 1, 0.5, 2.0, 0.9)])
         save(dict(objs=[o], stats={}, duration=4.0), tmp_path / "series" / f"{v}.pkl")
+    import pickle
+    from matter.engine.core import Event
+    (tmp_path / "results").mkdir(exist_ok=True)
+    ev = {"R-full": {"a": [Event("a", "obj#1", "liquid", "V1", 1.0, 1.5, .2, 3.0, .9, "continuous"),
+                           Event("a", "obj#1", "liquid", "V2", 3.0, 3.5, .2, 3.0, .1, "continuous")],
+                     "c": [Event("c", "obj#1", "rigid", "V1", 1.0, 1.5, .2, 3.0, .9, "continuous")]}}
+    pickle.dump(dict(events=ev, chosen={"R-full": dict(tau_c=0.5)}), open(tmp_path / "results" / "rule_events.pkl", "wb"))
     r = subprocess.run([sys.executable, str(ROOT / "scripts/31_scale_stats.py"), "--set", f"paths.work={tmp_path}",
                         "--level-marks", str(tmp_path / "none.csv")], capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr
@@ -29,3 +36,4 @@ def test_scale_stats_counts_units(tmp_path):
     assert S["frames tracked (duration x SAM fps)"] == 64
     assert S["object tracks: liquid"] == 2 and S["detected interaction spans: pour"] == 2
     assert S["windows with both ends measured: liquid, W = 0.5 s"] > 0
+    assert S["R-full trusted events at tau_C=0.5 (train+val)"] == 1        # untrusted and test events left out

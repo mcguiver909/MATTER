@@ -4,8 +4,7 @@
 
 **Matter Matters: When Does a Generated Video Provide Evidence of a Material Conservation Violation?**
 
-Hyejin Kang\* · Jayeon Park\* — School of Convergence, Sungkyunkwan University · Intelligent Vision (COM3034), Fall 2026<br>
-<sub>\* equal contribution</sub>
+Hyejin Kang · Jayeon Park — School of Convergence, Sungkyunkwan University · Intelligent Vision (COM3034), Fall 2026
 
 </div>
 
@@ -61,7 +60,7 @@ its stage, never "fine".
 | Fig. 3c evidence funnel, verdict stages | `25_theta_diag.py` (`funnel.csv`), `26_registered_analyses.py` (cascade) |
 | Fig. 3d generator × material × pattern | `29_results_figure.py` (draws all four panels) |
 | Teaser | `30_teaser_candidates.py` |
-| Table 2 main results (rule ladder, M0 … M4) | `07_run_rules.py`, `10_train_fusion.py`, `11_evaluate.py` |
+| Table 2 main results (rule ladder, M0 … M4, M4-late) | `07_run_rules.py`, `10_train_fusion.py`, `10b_late_fusion.py`, `11_evaluate.py` |
 | Condition-removal table, AURC | `11_evaluate.py` (paired M4 vs. M4-mat / M4-I / M4-Unknown / M4-V6), `26_registered_analyses.py` |
 | Data at a glance (scale by unit) | `31_scale_stats.py` |
 | Calibration evidence table | `06_calibrate.py` |
@@ -122,6 +121,7 @@ S="--set paths.videos=/data/physion_eval/videos paths.metadata=/data/physion_eva
 |   | `python scripts/09_train_videomae.py $S --task e3` | VideoMAE-B fine-tuning on the full training split (M0; features of val / test) |
 |   | `python scripts/09_train_videomae.py $S --task e3 --fold k` for k = 0…4<br>`python scripts/09b_crossfit_features.py $S --task e3` | cross-fitted training features: each scene fold comes from a model that did not see it |
 |   | `python scripts/10_train_fusion.py $S --vfeat-tag cf` | fusion models on the cross-fitted features (main; 3 seeds) |
+|   | `python scripts/10b_late_fusion.py $S --vfeat-tag cf` | M4-late: M0 score + MATTER evidence summary (out-of-fold stacking, 3 seeds), added to the same score file |
 |   | `python scripts/10_train_fusion.py $S --task e3` | the same fusion models on the plain (not cross-fitted) VideoMAE features, for comparison |
 | 7 | `python scripts/26_registered_analyses.py $S --split val --fusion-tag cf` | registered strata (material, liquid present), same-set M0 / M4, coverage cascade, AURC |
 |   | `python scripts/26_registered_analyses.py $S --freeze 1214 --fusion-tag cf` | copy every output with a checksum manifest before the test run |
@@ -157,7 +157,8 @@ follow with `tail -f work/chain.log`). Do not edit `run_chain.sh` while a chain 
 | Learned | **M0** | VideoMAE-B fine-tuned on the same labels (the course baseline) |
 | | **M4** | M0 + the 41-d MATTER summary |
 | | M0+Raw-q, M0+Raw-q⁺, M0+Cap, M0+Liq, M0+Qual | controls: raw quantities, same raw information without rules, caption, liquid present, measurement quality |
-| | M4-mat, M4-I, M4-Unknown, M4-V6 | M4 with one condition removed: material-specific quantity, interactions, abstention, missing expected change |
+| | **M4-late** | M0's score corrected by a fixed 4-value MATTER evidence summary (logistic regression on out-of-fold M0 scores); videos where MATTER could check nothing keep M0's order. The main M4 is whichever of M4 / M4-late is higher on validation (pre-registration §12) |
+| | M4-mat, M4-I, M4-Unknown, M4-V6 (and M4-late-…) | M4 (or M4-late) with one condition removed: material-specific quantity, interactions, abstention, missing expected change |
 | External | VideoCon-Physics, VideoPhy-2 judge | released physics judges on the same videos, reported only if they pass a format check on validation |
 
 Tasks: E1 P vs clean, E2 P vs other physics errors, **E3 P vs both (main)**, E4 any violation vs clean (learned

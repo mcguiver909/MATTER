@@ -41,7 +41,8 @@ if [[ "$STAGE" == "fri" ]]; then
   step thetadiag  python scripts/25_theta_diag.py $S
   step rules      python scripts/07_run_rules.py $S
   step features   python scripts/08_build_features.py $S --caption
-  step fusion_e3  python scripts/10_train_fusion.py $S --task e3 --vfeat-tag cf
+  # M4-late (prereg §12) is written into the same score file, so it always runs right after the fusion models
+  step fusion_e3  bash -c "python scripts/10_train_fusion.py $S --task e3 --vfeat-tag cf && python scripts/10b_late_fusion.py $S --task e3 --vfeat-tag cf"
   if [[ -f $W/features/videomae_e4_cf.npz ]]; then
     step fusion_e4 python scripts/10_train_fusion.py $S --task e4 --vfeat-tag cf
   else echo "[note] no videomae_e4_cf.npz: E4 learned models skipped (E4 rule results still in 11)"; fi

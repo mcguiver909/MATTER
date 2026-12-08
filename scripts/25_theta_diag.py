@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from _common import parser, setup, videos, load_all_series, wd
 from matter.engine.calibrate import calibrate
-from matter.engine.core import windows, norm_delta, q_ref, _src, RELATIVE, EXEMPT
+from matter.engine.core import windows, norm_delta, q_ref, _src, RELATIVE, EXEMPT, configure, _end_index, same_channel
 
 CONT = ("size", "level", "area", "area3d")
 
@@ -77,6 +77,7 @@ def funnel(series, scene_of, th, cfg) -> pd.DataFrame:
     independent source scenes survive each stage before calibration. The last stage is what calibrate() can use
     (the reference-stability check may drop a few more). Plus the pour V6 bound: CN scenes with a pour of >= 2 s
     whose sink level is measured at both ends."""
+    configure(cfg)
     E = cfg["engine"]
     Ws, Wg = E["windows"]["short"], E["windows"]["long"]
     acc = defaultdict(lambda: {st: [0, set()] for st in STAGES})
@@ -88,8 +89,10 @@ def funnel(series, scene_of, th, cfg) -> pd.DataFrame:
         src = _src(s, proxy)
         for W in (Ws, Wg):
             for a in windows(s, W):
-                ia, ib = int(np.argmin(abs(s.t - a))), int(np.argmin(abs(s.t - a - W)))
-                passed = [True, bool(np.isfinite(src[ia]) and np.isfinite(src[ib]))]
+                # same end rule as norm_delta: ±0.25 s nearest value for level in 1.5 s windows (§2.3) and the
+                # same level channel at both ends (M4); the reference-stability check comes later, in calibrate()
+                ia, ib = _end_index(s, src, a, W, proxy), _end_index(s, src, a + W, W, proxy)
+                passed = [True, bool(np.isfinite(src[ia]) and np.isfinite(src[ib]) and same_channel(s, ia, ib, proxy))]
                 passed.append(passed[-1] and not s.in_unknown_context(a, a + W))
                 passed.append(passed[-1] and not s.active_rels(a - 1.0, a + W + 1.0))
                 for st, ok in zip(STAGES, passed):

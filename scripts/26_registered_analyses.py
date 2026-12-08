@@ -31,7 +31,7 @@ from _common import parser, setup, videos, load_all_series, wd, EVAL_SUBSETS, RO
 from matter.engine.core import video_score, trusted, EXEMPT
 from matter.eval.metrics import auroc, unknown_as_zero
 
-MODELS_MAIN = ["M0", "M4", "M0+Liq", "M0+Mat4", "M0+Raw-q+", "M4-focal"]
+MODELS_MAIN = ["M0", "M4", "M4-late", "M0+Liq", "M0+Mat4", "M0+Raw-q+", "M4-focal"]
 RULES_MAIN = ["R-agn", "R-mat-obs", "R-mat", "R-full", "R-pvb"]   # ladder per stratum (§2.2 #6)
 MAT4 = ["rigid", "liquid_contained", "liquid_surface", "other"]
 TOOLS = {"hand", "sponge", "cloth", "rag", "towel", "knife", "faucet", "stream of liquid"}
@@ -60,17 +60,22 @@ def table(ids, y, sel, scores: dict, label: str) -> list[dict]:
 
 def cascade(objs: list, th, tau_c: float, events: list, check_conf) -> str:
     """Last stage a video reaches (12/08 §10.3): untracked / unobserved / no_theta, else judged as
-    violation (a trusted event) or consistent (checks passed, no trusted event)."""
+    violation (a trusted event) or consistent (checks passed, no trusted event).
+    A trusted event is a violation wherever it comes from (e.g. a verified vanish needs no θ), so it is checked
+    right after tracking (§12, 12/08): before, a verified vanish of an object whose quantity had no θ was
+    reported as no_theta."""
     obj = [o for o in objs if o.obj.split("#")[0] not in TOOLS]
     if not obj:
         return "untracked"
+    if trusted(events, tau_c):
+        return "violation"
     seen = [o for o in obj if o.material not in EXEMPT and o.proxy in ("size", "level", "area3d", "area")
             and np.isfinite(o.q).sum() >= 2]
     if not seen:
         return "unobserved"
     if not any(any(k[:2] == (th.key_mat(o.material), o.proxy) for k in th.theta) for o in seen):
         return "no_theta"
-    return "violation" if trusted(events, tau_c) else "consistent"
+    return "consistent"
 
 
 def indicator_verdicts(objs: list, th, tau_c: float, events: list, Ws: float) -> list[dict]:
@@ -129,7 +134,7 @@ def freeze(cfg, tag: str, ft: str) -> Path:
         raise SystemExit(f"{out} exists: a freeze is written once (pick another tag)")
     out.mkdir(parents=True)
     files = ([R / f"fusion_scores_{t}{x}.pkl" for t in ("e3", "e4") for x in sorted({ft, ""})]
-             + [R / "rule_scores.pkl", R / "rule_events.pkl",
+             + sorted(R.glob("m4_late_*.csv")) + [R / "rule_scores.pkl", R / "rule_events.pkl",
              R / "rule_settings.csv"] + sorted(C.glob("thresholds_*")) + sorted(C.glob("sample_counts*.csv"))
              + [C / "method.txt", F / "rule_features.npz"] + sorted(F.glob("videomae_e*.npz")))
     man = []
@@ -210,7 +215,7 @@ def main():
             rows += table(ids, y, mat4[:, j] > 0.5, scores, f"material: {name}")
     if "R-full" in raw:                                              # G4
         ev = np.isfinite(raw["R-full"])
-        rows += table(ids, y, ev, {k: v for k, v in scores.items() if k in ("M0", "M4", "M0+Liq", "R-full")},
+        rows += table(ids, y, ev, {k: v for k, v in scores.items() if k in ("M0", "M4", "M4-late", "M0+Liq", "R-full")},
                       "R-full evaluable (same set)")
     T = pd.DataFrame(rows)
 

@@ -124,13 +124,15 @@ splits = {"train", "val", "test"} if a.include_test else {"train", "val"}
 keep = set(proc[proc["split"].isin(splits)].video_id)
 f = wd(cfg, "results") / "rule_events.pkl"
 if f.exists():
-    E = pickle.load(open(f, "rb"))["events"]
+    from matter.engine.core import trusted
+    RE = pickle.load(open(f, "rb"))
+    E, chosen = RE["events"], RE.get("chosen", {})
     for name in ("R-full", "R-agn"):
-        key = next((k for k in E if k == name or k.startswith(name)), None)
-        if key is None:
+        if name not in E or name not in chosen:
             continue
-        ev = [e for v, es in E[key].items() if v in keep for e in es]
-        add("rule outputs", f"{name} events ({'+'.join(sorted(splits))})", len(ev))
+        tc = chosen[name]["tau_c"]                      # events counted as the engine reports them: trusted at τ_C
+        ev = [e for v, es in E[name].items() if v in keep for e in trusted(es, tc)]
+        add("rule outputs", f"{name} trusted events at tau_C={tc} ({'+'.join(sorted(splits))})", len(ev))
         for pat, n in sorted(Counter(e.pattern for e in ev).items()):
             add("rule outputs", f"{name} events {pat} ({'+'.join(sorted(splits))})", n)
 f = wd(cfg, "results") / "rule_scores.pkl"
