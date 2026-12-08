@@ -51,3 +51,16 @@ def test_rows_and_summary():
     assert T.loc[("all", "1 verdict share N: no_theta"), "value"] == pytest.approx(0.5)
     assert T.loc[("all", "2 pattern hit V1"), "value"] == 1.0
     assert T.loc[("all", "3 time match ±0.5s (any pattern)"), "of"] == 2
+
+
+def test_unprocessed_videos_are_counted_not_graded():
+    J = pd.DataFrame(dict(no=[1, 2, 3], human=["Y", "N", "N"], human_pattern=["V1", None, None],
+                          statement=["at 2.0s", "x", "y"], video_id=["v1", "v2", "v3"],
+                          subset=["P", "HN", "HN_rest"], processed=[True, True, False]))
+    verdict = {"v1": "violation", "v2": "consistent", "v3": "untracked"}
+    R = hs.statement_rows(J, verdict, {"v1": [_ev("v1", "V1", 2.0)]}, {v: "rigid" for v in verdict})
+    T = hs.summary(R, n_boot=20)
+    base = T[(T.material == "all") & (T.metric == "1 violation rate Y-N (videos)")].iloc[0]
+    assert base.n_videos == 2 and base.value == pytest.approx(1.0)       # v3 is not in the denominator
+    np_ = T[T.material == "not processed"].iloc[0]
+    assert np_.metric == "0 not processed: HN_rest" and np_.n == 1

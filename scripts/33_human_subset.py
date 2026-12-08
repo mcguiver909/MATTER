@@ -16,7 +16,7 @@ import pickle
 import re
 import numpy as np
 import pandas as pd
-from _common import parser, setup, videos, load_all_series, wd, ROOT
+from _common import parser, setup, videos, load_all_series, wd, ROOT, EVAL_SUBSETS
 from matter.engine.core import trusted, EXEMPT
 
 TS = re.compile(r"(\d+(?:\.\d+)?)\s*(?:s\b|sec|seconds?)")      # same rule as 17_build_gt_events
@@ -56,7 +56,8 @@ def statement_rows(J: pd.DataFrame, verdict: dict, events: dict, material: dict)
         ev = events.get(r.video_id, [])
         t0 = first_time(r.statement)
         pat = r.human_pattern if isinstance(r.human_pattern, str) and r.human_pattern else None
-        row = dict(no=r.no, video_id=r.video_id, human=r.human, human_pattern=pat, t_statement=t0,
+        row = dict(no=r.no, video_id=r.video_id, subset=getattr(r, "subset", "P"),
+                   processed=bool(getattr(r, "processed", True)), human=r.human, human_pattern=pat, t_statement=t0,
                    verdict=verdict.get(r.video_id, "untracked"), material=material.get(r.video_id, "not measured"),
                    matter_patterns="|".join(sorted({e.pattern for e in ev})), n_events=len(ev),
                    pattern_hit=(pat in {e.pattern for e in ev}) if pat else np.nan)
@@ -81,10 +82,18 @@ def boot_diff(yv: np.ndarray, viol: np.ndarray, n_boot: int = 2000, seed: int = 
 
 
 def summary(R: pd.DataFrame, n_boot: int = 2000) -> pd.DataFrame:
+    """Videos outside the processed subsets (HN beyond the 600 sampled, out-of-scope P, ...) were never run through
+    perception: they are counted, not graded (12/08 addendum to §15). 'tracked' (supplementary, added after the
+    first run) also drops perception failures, to separate them from what the rules decide."""
     out = []
     R = R[R.human.isin(["Y", "N"])]
-    for mat in ["all", "rigid", "liquid", "not measured"]:
-        S = R if mat == "all" else R[R.material == mat]
+    for grp, g in R[~R.processed].groupby("subset"):
+        out.append(dict(material="not processed", metric=f"0 not processed: {grp}", n=int(g.video_id.nunique()),
+                        n_statements=len(g), n_videos_Y=int(g[g.human == "Y"].video_id.nunique())))
+    R = R[R.processed]
+    views = [("all", R), ("tracked (suppl.)", R[R.verdict != "untracked"])]
+    views += [(m, R[R.material == m]) for m in ("rigid", "liquid", "not measured")]
+    for mat, S in views:
         if S.empty:
             continue
         Vd = S.groupby("video_id").agg(human_y=("human", lambda h: (h == "Y").any()), verdict=("verdict", "first"))
@@ -127,6 +136,7 @@ def main():
     J = join(H, K)
     V = videos(cfg).set_index("video_id")
     J["split"] = J.video_id.map(V["split"])
+    J["subset"] = J.video_id.map(V["subset"])
     keep = J.split.isin(["train", "val"]) if a.split == "trainval" else (J.split == "test")
     print(f"statements: {len(J)} | in this split: {int(keep.sum())} | not in the extracted set: {int(J.split.isna().sum())}")
     J = J[keep]
@@ -140,6 +150,8 @@ def main():
     th = pickle.load(open(wd(cfg, "calib") / "thresholds_mat.pkl", "rb"))
     ids = sorted(set(J.video_id))
     data = load_all_series(cfg, ids)
+    J["processed"] = J.subset.isin(EVAL_SUBSETS)                  # perception was run on these subsets only
+    print("not processed (never extracted):", J[~J.processed].groupby("subset").video_id.nunique().to_dict())
     verdict = {v: ra.cascade(data[v]["objs"], th, tc, evs.get(v, []), cc.get(v, [])) if v in data else "untracked"
                for v in ids}
     material = {v: material_class(data[v]["objs"]) if v in data else "not measured" for v in ids}
@@ -149,7 +161,9 @@ def main():
     T = summary(R, cfg.get("eval", {}).get("bootstrap", 2000))
     T.to_csv(R_ / f"human200_summary_{a.split}.csv", index=False)
     with pd.option_context("display.width", 200, "display.max_rows", 200):
-        print(T[T.material == "all"].drop(columns=["material"]).round(3).to_string(index=False))
+        show = T[T.material.isin(["all", "not processed"])]
+        print(show[["material", "metric", "value", "ci_lo", "ci_hi", "n", "of", "n_videos_Y", "n_videos_N"]]
+              .round(3).to_string(index=False))
     print("->", R_ / f"human200_summary_{a.split}.csv")
 
 
