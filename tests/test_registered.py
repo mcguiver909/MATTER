@@ -67,3 +67,13 @@ def test_indicator_verdicts_consistent_only_when_judged():
     assert q(liq)["verdict"] == "unknown" and q(liq)["stage"] == "no_theta"
     assert q(gone)["verdict"] == "unknown" and q(gone)["stage"] == "not_observed"
     assert rows[(rig.obj, "existence")]["verdict"] == "consistent"
+
+
+def test_llm_material_strata_keep_all_negatives():
+    ids = list("abcdef")
+    y = np.array([1, 1, 0, 0, 0, 0])
+    sub = np.array(["P", "P", "HN", "HN", "CN", "CN"])
+    labs = [["rigid"], ["liquid"], [""], [""], [""], [""]]
+    sel = np.array([x != "P" or "rigid" in l for x, l in zip(sub, labs)])
+    rows = ra.table(ids, y, sel, {"R": np.array([.9, .1, .2, .3, .4, .5])}, "P material (LLM label): rigid")
+    assert rows[0]["n_pos"] == 1 and rows[0]["n_neg"] == 4 and rows[0]["AUROC"] == 1.0

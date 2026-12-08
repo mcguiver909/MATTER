@@ -45,6 +45,9 @@ if [[ "$STAGE" == "fri" ]]; then
   if [[ -f $W/features/videomae_e4_cf.npz ]]; then
     step fusion_e4 python scripts/10_train_fusion.py $S --task e4 --vfeat-tag cf
   else echo "[note] no videomae_e4_cf.npz: E4 learned models skipped (E4 rule results still in 11)"; fi
+  if [[ -f $W/features/videomae_e3.npz ]]; then                    # prereg 12/07 §2.1: non-cross-fitted comparison
+    step fusion_e3_base python scripts/10_train_fusion.py $S --task e3
+  else echo "[note] no videomae_e3.npz: the non-cross-fitted comparison (§2.1) is not available"; fi
   step registered_val python scripts/26_registered_analyses.py $S --split val --fusion-tag cf
   echo "== Friday chain finished $(date '+%m/%d %H:%M'). Look at: work/results/registered_auroc_val_cf.csv,"
   echo "   work/theta_diag/theta_summary.csv, work/level_vs_human/adoption.csv. Monday: bash scripts/run_chain.sh mon"
@@ -58,6 +61,9 @@ if [[ "$STAGE" == "mon" ]]; then
   [[ $(wc -l < $W/results/gt_events_test.csv) -gt 1 ]] || { echo "[FAIL] gt_events_test.csv is empty: E5 cannot run"; exit 1; }
   step freeze     python scripts/26_registered_analyses.py $S --freeze 1214 --fusion-tag cf
   step test_once  python scripts/11_evaluate.py $S --fusion-tag cf --gt-events $W/results/gt_events_test.csv --require-e5
+  if [[ -f $W/results/fusion_scores_e3.pkl ]]; then                # §2.1 comparison: same test run, other features
+    step test_base python scripts/11_evaluate.py $S --gt-events $W/results/gt_events_test.csv --require-e5
+  fi
   step e5_check   python -c "import json,sys; r=json.load(open('$W/results/test_report_cf.json')); e=r.get('events',{}).get('main_V1-V4'); sys.exit(0 if e and e['time']['N_gt']>0 else 'E5 missing in test_report_cf.json')"
   step registered_test python scripts/26_registered_analyses.py $S --split test --fusion-tag cf
   step sensitivity python scripts/18_sensitivity.py $S

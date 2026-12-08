@@ -181,3 +181,25 @@ def test_level_channel_split_makes_mixed_window_unknown():
     r = Rel("pour", 0, 0.9, 1.1, 1.0)
     assert np.isnan(rel_delta(mk(ch), r, cfg, "level"))
     assert abs(rel_delta(mk(None), r, cfg, "level") + 0.3) < 1e-6
+
+
+def test_level_end_nearest_only_for_long_windows_and_level():
+    import numpy as np
+    from matter.engine.series import ObjSeries
+    from matter.engine.core import norm_delta, configure
+    configure({"engine": {"windows": {"long": 1.5}, "level_end_nearest_s": 0.25}})
+    t = np.round(np.arange(0, 3.0, 0.25), 2)
+    q = np.where(t < 1.5, 0.6, 0.4).astype(np.float32)
+    q[t == 1.75] = np.nan                       # window [0.25, 1.75] has no value at its end
+    z = np.ones_like(t, dtype=np.float32)
+    o = ObjSeries("v", "water#1", "liquid", t, q, z, z > 0, z, z)
+    assert abs(norm_delta(o, 0.25, 1.75, 1.5, None, "level") + 0.2) < 1e-6      # nearest within 0.25 s used
+    q2 = q.copy(); q2[(t >= 1.5) & (t <= 2.0)] = np.nan                         # nothing within 0.25 s
+    o2 = ObjSeries("v", "water#1", "liquid", t, q2, z, z > 0, z, z)
+    assert np.isnan(norm_delta(o2, 0.25, 1.75, 1.5, None, "level"))
+    q3 = q.copy(); q3[t == 0.75] = np.nan                                      # 0.5 s window stays strict
+    o3 = ObjSeries("v", "water#1", "liquid", t, q3, z, z > 0, z, z)
+    assert np.isnan(norm_delta(o3, 0.25, 0.75, 0.5, None, "level"))
+    configure({"engine": {"windows": {"long": 1.5}, "level_end_nearest_s": 0.0}})
+    assert np.isnan(norm_delta(o, 0.25, 1.75, 1.5, None, "level"))             # switch off
+    configure({"engine": {"windows": {"long": 1.5}, "level_end_nearest_s": 0.25}})

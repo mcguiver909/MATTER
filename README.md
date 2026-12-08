@@ -2,41 +2,73 @@
 
 # MATTER
 
-**Matter Matters: Auditing Material Conservation in Video Generation**
+**Matter Matters: When Does a Generated Video Provide Evidence of a Material Conservation Violation?**
 
-Hyejin Kang · Jayeon Park — Sungkyunkwan University, Intelligent Vision (COM3034), Fall 2026
+Hyejin Kang\* · Jayeon Park\* — School of Convergence, Sungkyunkwan University · Intelligent Vision (COM3034), Fall 2026<br>
+<sub>\* equal contribution</sub>
 
 </div>
 
 <p align="center"><img src="docs/overview.png" width="92%" alt="MATTER overview"></p>
 
 Video generators often draw a scene that looks right while the **amount** of what is in it drifts: a fork
-vanishes from a hand, water pours into a cup whose level never rises, a block reappears from nowhere.
-**MATTER** finds these material-conservation violations and reports **which object, when, and how**.
+vanishes from a hand, the water on a plate disappears, a block reappears from nowhere. Prior benchmarks document
+*that* this happens. MATTER asks **when a video actually provides evidence** of such a violation.
 
-The audit itself is not trained. Frozen perception models give each object a quantity that suits its material:
-relative volume a³ for rigid objects, fill level h/H for liquids in containers. Detected interactions (pouring, wiping,
-cutting) set how much change is *admissible*. Anything outside that range becomes an event
-(output format; the values are illustrative):
+"Coffee is poured but the level stays the same" is evidence only if three conditions hold:
+
+1. **Expected change**: something entered (or was wiped, or cut) long enough for a change to show;
+2. **Observability**: the same surface or object is visible at both ends, not tilted or occluded;
+3. **Discrepancy**: the measured change falls outside what violation-free videos produce.
+
+If the surface was hidden, the right answer is to abstain. MATTER implements these conditions for rigid bodies
+and liquids and returns, per object, either an event (what changed, when, by how much) or the stage at which
+evidence ran out (output format; the values are illustrative):
 
 ```
-violation  (cup / liquid)   V6  "poured for 3.0 s, level did not rise"   t = 5.3 s   Z = 2.9   C = 0.81
+violation   plate / liquid surface   V1 vanish     t = 1.3 s   Z = 3.4   C = 0.86
+unknown     cup / liquid (level)     stage: unobserved   surface occluded at the window end
+unknown     cup / liquid (level)     stage: no_theta     fewer than 20 normal scenes to calibrate
+consistent  mug / rigid              tracked -> observed -> calibrated -> judged, no event
 ```
+
+A video is called *consistent* only after passing every stage; anything that stops earlier is *Unknown* with
+its stage, never "fine".
 
 ## Highlights
 
-- **Material-aware state** x(t) = [material, existence, count, quantity, validity], measured per object with
-  SAM 3.1, MoGe-3, RAFT, DINOv2 and CLIP (all frozen). Monocular depth-scale drift is removed against the static
-  background, so a camera dolly is not read as a shrinking object.
-- **Interaction-conditioned admissible change** 𝒜 = [l, u]. Pouring, wiping and cutting are detected from
-  evidence only, never from their outcome. That is what keeps "poured, but nothing changed" (V6) decidable.
-- **Six temporal patterns** V1–V6 (sudden drop / rise, gradual drop / rise, abnormal recovery, expected change
-  missing), all from a single residual r = max(l − Δ̃, 0, Δ̃ − u).
-- **Calibrated, not tuned.** Every threshold is a quantile of violation-free videos, with a minimum number of
-  source scenes and bootstrap CIs. Weak evidence is reported as *Unknown*, not as "fine".
-- **Drop-in evidence for learned models.** A 41-d summary plugs into a VideoMAE-B classifier (M4) and is
-  compared against the plain VideoMAE baseline (M0) and information-matched controls. VideoMAE-B and the fusion
-  head are the only trained parts; training-video features are cross-fitted so M4 does not see overfit features.
+- **A per-object quantity that suits the material**: relative volume a³ for rigid objects, fill level h/H for
+  liquids in containers, area for surface liquids, measured with SAM 3.1, MoGe-3, RAFT, DINOv2 and CLIP (all
+  frozen). Monocular depth-scale drift is removed against the static background, so a camera dolly is not read
+  as a shrinking object.
+- **Expected change from interactions**: pouring, wiping and cutting set an admissible range 𝒜 = [l, u] and are
+  detected from evidence only, never from their outcome.
+- **Calibrated, not tuned**: every threshold is the (1 − α) quantile (α = 0.01) of violation-free training videos,
+  and exists only with at least 20 source scenes and 300 windows. Below that, the verdict is Unknown.
+- **Scope**: V1–V4 (vanish / appear, gradual decrease / increase) are the main evaluated patterns, V5 (recovery)
+  is supplementary, and V6 (pour without a level rise) is designed but cannot be calibrated on this data; the
+  evidence funnel shows why.
+- **Drop-in evidence for learned models**: a 41-d summary plugs into a VideoMAE-B classifier (M4), compared with
+  the plain VideoMAE baseline (M0), information-matched controls, and M4 with one condition removed at a time.
+  Training-video features are cross-fitted so M4 does not see overfit features.
+
+## Paper ↔ code
+
+| In the paper | Produced by |
+|---|---|
+| Fig. 3a measured level vs. human marks | `24_level_vs_human.py` |
+| Fig. 3b event times vs. expert time stamps (E5) | `11_evaluate.py --gt-events …` (`e5_pairs*.csv`) |
+| Fig. 3c evidence funnel, verdict stages | `25_theta_diag.py` (`funnel.csv`), `26_registered_analyses.py` (cascade) |
+| Fig. 3d generator × material × pattern | `29_results_figure.py` (draws all four panels) |
+| Teaser | `30_teaser_candidates.py` |
+| Table 2 main results (rule ladder, M0 … M4) | `07_run_rules.py`, `10_train_fusion.py`, `11_evaluate.py` |
+| Condition-removal table, AURC | `11_evaluate.py` (paired M4 vs. M4-mat / M4-I / M4-Unknown / M4-V6), `26_registered_analyses.py` |
+| Data at a glance (scale by unit) | `31_scale_stats.py` |
+| Calibration evidence table | `06_calibrate.py` |
+| Rigid manipulation tests | `13_stress_test.py` (`input` = rgb or stored) |
+| Sensitivity (min. scenes 10/20/50, α 0.005/0.05) | `18_sensitivity.py` |
+| Label quality | `15_review_stats.py` |
+| External judges | `28_external_judges.py`, `run_external.sh` |
 
 ## Installation
 
@@ -90,12 +122,14 @@ S="--set paths.videos=/data/physion_eval/videos paths.metadata=/data/physion_eva
 |   | `python scripts/09_train_videomae.py $S --task e3` | VideoMAE-B fine-tuning on the full training split (M0; features of val / test) |
 |   | `python scripts/09_train_videomae.py $S --task e3 --fold k` for k = 0…4<br>`python scripts/09b_crossfit_features.py $S --task e3` | cross-fitted training features: each scene fold comes from a model that did not see it |
 |   | `python scripts/10_train_fusion.py $S --vfeat-tag cf` | fusion models on the cross-fitted features (main; 3 seeds) |
+|   | `python scripts/10_train_fusion.py $S --task e3` | the same fusion models on the plain (not cross-fitted) VideoMAE features, for comparison |
 | 7 | `python scripts/26_registered_analyses.py $S --split val --fusion-tag cf` | registered strata (material, liquid present), same-set M0 / M4, coverage cascade, AURC |
 |   | `python scripts/26_registered_analyses.py $S --freeze 1214 --fusion-tag cf` | copy every output with a checksum manifest before the test run |
 |   | `python scripts/17_build_gt_events.py $S --split test` | expert time stamps of the test events (E5) |
 |   | `bash scripts/run_external.sh dev` / `test` | released physics judges (VideoCon-Physics, VideoPhy-2) as external baselines, in a separate environment ([docs/EXTERNAL_JUDGES.md](docs/EXTERNAL_JUDGES.md)) |
 |   | `python scripts/11_evaluate.py $S --fusion-tag cf --gt-events work/results/gt_events_test.csv --require-e5` | test-set report, run once (E5 on V1–V4 with matched / all events and the median time error) |
 |   | `python scripts/29_results_figure.py $S` · `python scripts/30_teaser_candidates.py $S` | results figure of the paper and teaser candidates, from saved outputs |
+|   | `python scripts/31_scale_stats.py $S` (`--include-test` only after the test run) | scale of the study per unit: videos, scenes, frames, tracks, windows, interactions |
 
 Steps 3–7 as one resumable chain: `bash scripts/run_chain.sh fri` (measurement adoption → re-measure → calibration
 → rules → features → fusion → validation analyses) and `bash scripts/run_chain.sh mon` (freeze → test once →
@@ -110,21 +144,25 @@ Our subsets and splits (video ids only, no text) are exported by `23_export_spli
 the LLM labels. Step-by-step server checklist (Korean): [docs/RUN_GPU.md](docs/RUN_GPU.md); pre-registered
 reports: [docs/PREREGISTRATION_1207.md](docs/PREREGISTRATION_1207.md); schedule: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
-Long jobs survive a dropped SSH connection inside `tmux` (`tmux new -s matter`, detach with `Ctrl-b d`).
+Long jobs survive a dropped SSH connection with `nohup` (`nohup bash scripts/run_chain.sh fri >> work/chain.log 2>&1 &`,
+follow with `tail -f work/chain.log`). Do not edit `run_chain.sh` while a chain is running.
 
 ## What is compared
 
 | | Model | Idea |
 |---|---|---|
-| Rule engines | **R-full (MATTER)** | material-aware quantities + material thresholds + interaction-conditioned 𝒜 + V6 |
+| Rule engines | **R-full (MATTER)** | material-aware quantities + material thresholds + interaction-conditioned 𝒜 (+ V6, Unknown here: its bound cannot be calibrated) |
 | | R-mat → R-mat-obs → R-agn | ablation ladder: remove interactions, then material thresholds, then material quantities |
 | | R-pvb, R-pvb-cal | PVBench's object checks (size CV, count jumps) as published, and on MATTER's calibrated measurements |
 | Learned | **M0** | VideoMAE-B fine-tuned on the same labels (the course baseline) |
 | | **M4** | M0 + the 41-d MATTER summary |
-| | M0+Raw-q, M0+Raw-q⁺, M0+Cap, M0+Qual, M3 | controls: raw quantities, same raw information without rules, caption only, measurement quality only, no interactions |
+| | M0+Raw-q, M0+Raw-q⁺, M0+Cap, M0+Liq, M0+Qual | controls: raw quantities, same raw information without rules, caption, liquid present, measurement quality |
+| | M4-mat, M4-I, M4-Unknown, M4-V6 | M4 with one condition removed: material-specific quantity, interactions, abstention, missing expected change |
+| External | VideoCon-Physics, VideoPhy-2 judge | released physics judges on the same videos, reported only if they pass a format check on validation |
 
-Tasks: E1 P vs clean, E2 P vs other physics errors, **E3 P vs both (main)**, E4 any violation vs clean, and
-E5 event-level matching (time / pattern / object). The main metric is AUROC, with AP, an operating point fixed on
+Tasks: E1 P vs clean, E2 P vs other physics errors, **E3 P vs both (main)**, E4 any violation vs clean (learned
+models only; rule engines audit conservation), and E5: predicted V1–V4 events matched one-to-one to expert time
+stamps within ±0.5 s, reported as matched / all expert events with the median absolute time error. The main metric is AUROC, with AP, an operating point fixed on
 validation, and scene-level bootstrap CIs. Rule engines are scored on the full test set (Unknown = no evidence)
 and on their common evaluable subset.
 
@@ -149,13 +187,13 @@ Licences and sources: [THIRD_PARTY.md](THIRD_PARTY.md).
 matter/
   perception/   SAM 3.1 tracking (+ tracker scores, best start frame, crop re-check), ID linking, MoGe-3, RAFT, DINOv2/CLIP, prompts
   measure/      rigid a³ with background scale fix, liquid h/H, existence checks, pour / wipe / cut detection
-  engine/       admissible change, residuals, V1–V6, Z and C, calibration, rule engines and baselines
+  engine/       admissible change, residuals, V1–V6, Z and C, calibration with the minimum-data rule, rule engines and baselines
   data/         index, sentence labels (LLM and keyword rules), source-scene splits
   models/       VideoMAE-B fine-tuning (+ drop path), fusion head (focal loss)
   eval/         AUROC / AP / operating point, event matching, scene bootstrap
   pipeline.py   video -> per-object series      features.py   fixed-length summaries
   diagnostics.py   stress tests and evidence for error analysis
-scripts/        numbered steps 00–30, run_chain.sh, run_external.sh and the demo
+scripts/        numbered steps 00–31, run_chain.sh, run_external.sh and the demo
 tools/          review_viewer.html (label check), annotate.html (optional measurement marks), videophy2_rule_raw.py
 configs/        default.yaml, pilot list, excluded files
 tests/          CPU tests on synthetic data (python -m pytest)

@@ -1,6 +1,7 @@
 """Registered analyses that 11_evaluate.py does not make (pre-registration 12/07 §4, §7.5, §7.6, §7.8):
 
-  G3  AUROC within material strata (rigid / contained liquid / surface liquid / other present)
+  G3  AUROC by P material from the LLM label (rigid P, liquid P, each vs all HN + CN; §2.2 #1, main definition),
+      and supplementary strata by the materials MATTER saw (rigid / contained liquid / surface liquid / other)
   G5  AUROC within liquid-present / liquid-absent videos; the 'liquid present' indicator alone as a score
   G4  M0 and M4 (and R-full) on the same evaluable set (R-full not Unknown), with positives / negatives;
       'not computable' when one class is left
@@ -31,7 +32,7 @@ from matter.engine.core import video_score, trusted, EXEMPT
 from matter.eval.metrics import auroc, unknown_as_zero
 
 MODELS_MAIN = ["M0", "M4", "M0+Liq", "M0+Mat4", "M0+Raw-q+", "M4-focal"]
-RULES_MAIN = ["R-full", "R-agn", "R-pvb"]
+RULES_MAIN = ["R-agn", "R-mat-obs", "R-mat", "R-full", "R-pvb"]   # ladder per stratum (§2.2 #6)
 MAT4 = ["rigid", "liquid_contained", "liquid_surface", "other"]
 TOOLS = {"hand", "sponge", "cloth", "rag", "towel", "knife", "faucet", "stream of liquid"}
 
@@ -127,9 +128,10 @@ def freeze(cfg, tag: str, ft: str) -> Path:
     if out.exists():
         raise SystemExit(f"{out} exists: a freeze is written once (pick another tag)")
     out.mkdir(parents=True)
-    files = ([R / f"fusion_scores_{t}{ft}.pkl" for t in ("e3", "e4")] + [R / "rule_scores.pkl", R / "rule_events.pkl",
+    files = ([R / f"fusion_scores_{t}{x}.pkl" for t in ("e3", "e4") for x in sorted({ft, ""})]
+             + [R / "rule_scores.pkl", R / "rule_events.pkl",
              R / "rule_settings.csv"] + sorted(C.glob("thresholds_*")) + sorted(C.glob("sample_counts*.csv"))
-             + [C / "method.txt", F / "rule_features.npz"] + sorted(F.glob(f"videomae_e*{ft}.npz")))
+             + [C / "method.txt", F / "rule_features.npz"] + sorted(F.glob("videomae_e*.npz")))
     man = []
     for f in files:
         if f.exists():
@@ -195,7 +197,15 @@ def main():
     if liq1 is not None:                                             # G5
         rows += table(ids, y, liq1 > 0.5, scores, "liquid present")
         rows += table(ids, y, liq1 < 0.5, scores, "liquid absent")
-    if mat4 is not None:                                             # G3
+    # pre-registration 12/07 §2.2 #1 (main definition): P split by the LLM material label of the expert text,
+    # each against all HN + CN. P videos resolved from the video (05b) carry no LLM material and fall in neither.
+    col = "materials_llm" if "materials_llm" in V else ("materials_rule" if "materials_rule" in V else None)
+    if col is not None:
+        labs = V[col].fillna("").astype(str).str.split("|").to_numpy()
+        for mname in ("rigid", "liquid"):
+            sel = np.array([x != "P" or mname in l for x, l in zip(sub, labs)])
+            rows += table(ids, y, sel, scores, f"P material (LLM label): {mname}")
+    if mat4 is not None:                                             # G3 supplementary: materials seen by MATTER
         for j, name in enumerate(MAT4):
             rows += table(ids, y, mat4[:, j] > 0.5, scores, f"material: {name}")
     if "R-full" in raw:                                              # G4

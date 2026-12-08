@@ -117,6 +117,7 @@ engine:
   min_windows_theta: 300
   min_scenes_other: 10
   calib_ref_stability: true                   # 12/07 prereg §6.1: θ windows use the same reference-stability check as detection
+  level_end_nearest_s: 0.25                   # 12/07 prereg §2.3: container level, 1.5 s windows only: nearest measured sample within ±0.25 s at a missing window end
   merge_gap_s: 0.25
   tau_c_candidates: [0.3, 0.5, 0.7]
   target_fpr_cn: 0.10

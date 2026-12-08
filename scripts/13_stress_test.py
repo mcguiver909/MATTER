@@ -5,7 +5,8 @@ On normal (CN) dev videos we create inputs whose correct answer is known, run th
   jitter   MoGe points × per-frame random scale  expect rigid |log q| small (background registration)
   occlude  0.5 s untracked grey patch on object  expect no trusted V1/V5 there (Unknown or nothing)
   erase    object inpainted away from mid-video  expect trusted V1 within ±0.5 s on that object
-Only train/val CN videos are used by default (never test).
+Only train/val CN videos are used by default (never test). Column `input`: "rgb" = the video was changed and
+perception re-run; "stored" = only the stored perception output was changed (pre-registration 12/07 §7.5).
 """
 import copy
 import tempfile
@@ -54,13 +55,13 @@ for _, row in V.head(a.n).iterrows():
             f = str(Path(tmp) / "zoom.mp4")
             D.write_video(D.zoom(frames), f, fps)
             _, o, ev = run(dict(row, video_path=f))
-            rows.append(dict(base, test="zoom", q_err=D.rigid_q_error(o["objs"]),
+            rows.append(dict(base, test="zoom", input="rgb", q_err=D.rigid_q_error(o["objs"]),
                              false_trusted=len(D.trusted(ev, a.tau_c, ("V1", "V2")))))
             # jitter
             P1 = dict(P0)
             P1["points"] = D.jitter_points(P0["points"], 0.1, seed=0)
             _, o, ev = run(row, P1)
-            rows.append(dict(base, test="jitter", q_err=D.rigid_q_error(o["objs"]),
+            rows.append(dict(base, test="jitter", input="stored", q_err=D.rigid_q_error(o["objs"]),
                              false_trusted=len(D.trusted(ev, a.tau_c, ("V1", "V2")))))
             if rigid:
                 tr = max(rigid, key=lambda t: t["area"].sum())
@@ -74,7 +75,7 @@ for _, row in V.head(a.n).iterrows():
                 _, o, ev = run(dict(row, video_path=f))
                 bad = D.trusted([e for e in ev if e.obj.startswith(tr["prompt"])], a.tau_c, ("V1", "V5"),
                                 t0 / fps - tol, t1 / fps + cfg["measure"]["persistent_check_s"])
-                rows.append(dict(base, test="occlude", false_trusted=len(bad)))
+                rows.append(dict(base, test="occlude", input="rgb", false_trusted=len(bad)))
                 full = {t: cv2.resize(m.astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST).astype(bool)
                         for t, m in tr["masks"].items()}
                 f = str(Path(tmp) / "erase.mp4")
@@ -82,7 +83,7 @@ for _, row in V.head(a.n).iterrows():
                 _, o, ev = run(dict(row, video_path=f))
                 hit = D.trusted([e for e in ev if e.obj.startswith(tr["prompt"])], a.tau_c, ("V1",),
                                 t0 / fps - tol, t0 / fps + tol)
-                rows.append(dict(base, test="erase", detected=bool(hit)))
+                rows.append(dict(base, test="erase", input="rgb", detected=bool(hit)))
     except Exception as e:  # noqa: BLE001
         rows.append(dict(video_id=row["video_id"], test="error", error=repr(e)))
 df = pd.DataFrame(rows)

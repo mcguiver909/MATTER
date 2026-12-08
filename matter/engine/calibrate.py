@@ -57,6 +57,8 @@ def _near_rel(s: ObjSeries, a: float, b: float, margin: float = 1.0) -> bool:
 
 def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override: str | None = None,
               pooled_material: bool = False, alpha: float | None = None, n_boot: int = 0) -> Thresholds:
+    from .core import configure
+    configure(cfg)
     E = cfg["engine"]
     alpha = E["alpha"] if alpha is None else alpha
     Ws, Wg = E["windows"]["short"], E["windows"]["long"]

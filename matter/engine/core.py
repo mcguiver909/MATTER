@@ -87,6 +87,26 @@ def _end_median(s: ObjSeries, src, t: float, h: float):
     return float(np.median(src[m])) if m.sum() >= 2 else np.nan
 
 
+# Pre-registration 12/07 §2.3: for liquid level in containers, a missing value at a window end may be replaced by
+# the nearest measured sample within ±0.25 s, in 1.5 s windows only (0.5 s windows stay strict). Set from the
+# config by configure(); every caller of norm_delta (calibration, detection, features, diagnostics) gets the same.
+_LEVEL_END = {"W": 1.5, "near_s": 0.25}
+
+
+def configure(cfg: dict) -> None:
+    E = cfg.get("engine", {})
+    _LEVEL_END["W"] = float(E.get("windows", {}).get("long", 1.5))
+    _LEVEL_END["near_s"] = float(E.get("level_end_nearest_s", 0.25))
+
+
+def _end_index(s: ObjSeries, src, t: float, W: float, proxy: str) -> int:
+    i = int(np.argmin(abs(s.t - t)))
+    if np.isfinite(src[i]) or proxy != "level" or abs(W - _LEVEL_END["W"]) > 1e-6 or _LEVEL_END["near_s"] <= 0:
+        return i
+    ok = np.where(np.isfinite(src) & (abs(s.t - t) <= _LEVEL_END["near_s"] + 1e-9))[0]
+    return int(ok[np.argmin(abs(s.t[ok] - t))]) if len(ok) else i
+
+
 def norm_delta(s: ObjSeries, a: float, b: float, W: float, slope_thr=None, proxy: str | None = None,
                eps: float | None = None, end_med: float = 0.0) -> float:
     """Δ̃ between the samples nearest to a and b.
@@ -96,7 +116,7 @@ def norm_delta(s: ObjSeries, a: float, b: float, W: float, slope_thr=None, proxy
     src = _src(s, proxy)
     if len(s.t) == 0:
         return np.nan
-    ia, ib = int(np.argmin(abs(s.t - a))), int(np.argmin(abs(s.t - b)))
+    ia, ib = _end_index(s, src, a, W, proxy), _end_index(s, src, b, W, proxy)
     qa, qb = src[ia], src[ib]
     if not (np.isfinite(qa) and np.isfinite(qb)):
         return np.nan
@@ -383,6 +403,7 @@ def _max_step_time(s: ObjSeries, a: float, b: float, proxy: str) -> float:
 def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=True, proxy=None,
            material_semantics=True, role_free=False, q_variant: str | None = None) -> tuple[list[Event], list[float]]:
     """Run V1–V6 on one object. Returns (events, check-window confidences of this object)."""
+    configure(cfg)
     proxy = proxy or s.proxy
     if q_variant and q_variant in s.alt:
         s = replace(s, q=s.alt[q_variant])              # e.g. 'nocam': rigid size without camera correction
