@@ -57,3 +57,25 @@ def test_invalid_and_hull():
     m = np.zeros((5, 7), bool)
     m[2, [1, 5]] = True
     assert row_hull(m)[2, 1:6].all() and row_hull(m).sum() == 5
+
+
+def test_pipeline_runs_with_volume_proxy():
+    """The switch through the whole measurement (12/08: a missing reason code made every video fail)."""
+    import copy
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_pipeline_smoke as S
+    from matter.pipeline import measure
+    row = dict(video_id="v", caption="Water is poured from the kettle into the cup on the table.")
+    out = {}
+    for proxy in ("height", "volume"):
+        cfg = copy.deepcopy(S.CFG)
+        cfg["measure"]["level_proxy"] = proxy
+        o = measure(row, S.fake_P(True), cfg)
+        lv = [x for x in o["objs"] if x.proxy == "level"]
+        assert lv and np.isfinite(lv[0].q).mean() > 0.8
+        out[proxy] = (lv[0].q, o["stats"]["level_reasons"])
+    assert out["volume"][1]["vol"] > 0 and out["height"][1]["vol"] == 0
+    qv = out["volume"][0][np.isfinite(out["volume"][0])]
+    assert qv[-1] > qv[0] + 0.15                               # the pour still shows as a rise

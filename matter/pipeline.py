@@ -577,7 +577,7 @@ def measure(row, P: dict, cfg) -> dict:
                         shape = row_hull(cm | (liq if liq is not None else np.zeros_like(cm)))
                         vf = volume_fraction(shape, lm, sm, c_top)
                         if not vf["valid"]:
-                            why(i, t, "vol:" + vf["reason"])
+                            why(i, t, "vol_fail:" + vf["reason"])
                             continue
                         side[i] = ("abs", vf["q"], colfrac, Hc / wr if np.isfinite(wr) and wr > 0 else np.nan)
                         why(i, t, "vol" + (":" + sides if sides else "") + f":{vf['q']:.2f}")

@@ -9,7 +9,8 @@ import numpy as np
 
 LEVEL_REASONS = ("ok", "rel", "topdown", "empty", "no_container", "tilted", "few_columns", "occluded", "inserted",
                  "edge", "truncated", "liquid_missing", "other_view",
-                 "shallow", "short_surface", "no_column", "steep_view")            # last four: M2 (12/07)
+                 "shallow", "short_surface", "no_column", "steep_view",            # M2 (12/07)
+                 "vol", "vol_fail", "bottom_cut")                                    # level_proxy=volume (12/08)
 
 
 def touches_border(mask, px: int = 1) -> bool:
