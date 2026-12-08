@@ -8,6 +8,18 @@
 
 **작업 방식**: Claude가 클라우드 사본에서 고치고 테스트 → 데스크탑 `Downloads\inspect_PhysionLabs__Physion-Eval\matter`가 GitHub 최신과 같은지 확인한 뒤 파일을 넣음 → 혜진이 PowerShell에서 commit·push → 서버 `~/ghj/matter`에서 `git pull` + 테스트. 서버 A창·B창의 tmux 작업은 Ctrl+C·exit 하지 않는다.
 
+## 0. 12/8 밤 갱신 (이 절이 아래 일정보다 우선)
+
+- 금요일 체인은 이미 끝났다(주 M4 = M4, val 0.6662 대 M4-late 0.6642, 사전 등록 12절).
+- **액체 v2** (사전 등록 14절): 12/8 밤 `nohup bash scripts/run_v2.sh val >> work_v2/chain.log 2>&1 &`로 시작. 서버에 tmux가 없어 nohup으로 돌린다. 끝나면 `work_v2/results/v2_adoption.csv`로 채택 여부 확인.
+- **사람 확인 200개 세밀 평가** (사전 등록 15절): train/val 완료(12/8). test 부분은 동결 뒤.
+- **12/14(월) 시험 후, 순서대로**: `run_chain.sh mon`(v1 test 1회) → `run_v2.sh test`(v2 test 1회) → `33_human_subset.py --split test` → `31_scale_stats.py --include-test`(v2 채택 시 v2 폴더 기준) → 공개용 임계값: `mkdir -p release && cp <주 설정 폴더>/calib/thresholds_mat.pkl <주 설정 폴더>/results/rule_settings.csv release/` 후 `git add -f release/` (README "Testing on unseen data"와 보고서 부록이 이 파일을 쓴다).
+- **보고서 마감(12/20) 전에 할 것** (발표 12/16에는 없이 하고 "진행 중"으로 말한다):
+  - ⑥ 외부 판정기: dev 점검 → 설정 고정 → test 1회 (`GPU=1 bash scripts/run_external.sh dev`, 그다음 `test`). 12/17–18.
+  - ⑤ 측정 스트레스 테스트(`13_stress_test.py`, CN val 영상만 쓰므로 test 규칙과 무관): 12/18–19.
+  - 둘 다 논문 자리(표 2의 외부 판정기 행, 부록 표 6)는 남겨 둔다. 12/20까지 못 끝내면 자리를 지우고 한계에 한 줄 적는다.
+- **팀 기여(Team Contribution)는 보고서 필수 항목**이다. 논문에 초안이 있고, 두 사람이 확인해 확정한다.
+
 ## 1. 일정
 
 | 날짜 | 혜진 | 자연 | Claude | 상태 |

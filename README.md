@@ -96,6 +96,29 @@ The output is JSON: a verdict (`violation` / `consistent` / `unknown`), every ev
 pattern, time, Z (rarity among normal videos) and C (evidence confidence), the detected interactions, and
 coverage. It uses the thresholds calibrated in step 4 below.
 
+## Testing on unseen data
+
+The **test split** of `data/physion_eval_splits.csv` (681 processed videos: 348 P, 158 HN, 175 CN, from source
+scenes that appear in no other split) was never used for training, calibration, threshold choice or model
+selection, and is evaluated once (pre-registered, 12/14). Videos are downloaded from Physion-Eval; captions
+come from its metadata file.
+
+```bash
+# the unseen videos (file names and subsets only; no captions or expert text in this repository)
+python -c "import pandas as pd; d=pd.read_csv('data/physion_eval_splits.csv'); print(d[(d.split=='test') & d.processed][['filename','subset']].head())"
+
+# one unseen video, with the thresholds frozen on 12/14 (release/, see below)
+python scripts/run_matter_demo.py /data/physion_eval/videos/P27_103_302_ed68936ca5181def_i2v_a14b.mp4 \
+    --caption "<the caption of this video in the Physion-Eval metadata>" \
+    --thresholds release/thresholds_mat.pkl --tau-c <τ_C in release/rule_settings.csv, row R-full>
+
+# the whole test split, as reported in the paper (after steps 1–10 below)
+bash scripts/run_chain.sh mon
+```
+
+`release/` holds the frozen R-full thresholds and settings (numbers only, no dataset text). Until it is filled on
+12/14, calibrate your own thresholds with step 4 and leave out `--thresholds`.
+
 ## Reproducing the experiments
 
 Point the scripts at the Physion-Eval release (videos are not redistributed here):
