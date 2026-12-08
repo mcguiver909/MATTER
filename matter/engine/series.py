@@ -1,6 +1,6 @@
 """Per-object material-aware state series x_i(t) = [M, E, N, q, U] (plan §4.1)."""
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 import numpy as np
 
 PROXY_OF = {"rigid": "size", "liquid": "level", "liquid_surface": "area3d"}   # other materials: existence (and 2D area for R-agn)
@@ -43,6 +43,18 @@ class ObjSeries:
     alt: dict = field(default_factory=dict)          # alternative q series for ablations, e.g. {"nocam": q}
     chan: np.ndarray | None = None                   # M4 (12/07): level channel per sample ("abs" | "rel" | "area" | "");
                                                      # None = one channel (all non-level series, and the switch off)
+    ctx: dict = field(default_factory=dict)          # v2 (12/08): video context, e.g. {"caption_pour": True}
+
+    def __setstate__(self, state: dict):
+        """Series pickled before a field was added (e.g. ctx, 12/08) get that field's default, so that
+        dataclasses.replace and the engine keep working on the existing work/series files."""
+        self.__dict__.update(state)
+        for f in fields(self):
+            if f.name not in self.__dict__:
+                if f.default is not MISSING:
+                    self.__dict__[f.name] = f.default
+                elif f.default_factory is not MISSING:
+                    self.__dict__[f.name] = f.default_factory()
 
     @property
     def proxy(self) -> str:

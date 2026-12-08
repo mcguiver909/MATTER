@@ -110,6 +110,9 @@ interaction:
 engine:
   windows: {short: 0.5, long: 1.5}            # W_s, W_g in seconds
   alpha: 0.01                                 # theta = Quantile_{1-alpha}
+  liquid_tolerance: dataset                   # v2 (12/08, prereg §14): 'self' = within-video tolerance for liquids without θ
+  self_floor: 0.02                            # v2: lower bound of the within-video spread σ
+  self_min_windows: 4                         # v2: fewer quiet windows -> Unknown
   kappa_q: 0.95
   delta_min_q: 0.05
   eps_m_q: 0.95

@@ -12,7 +12,7 @@ V1–V6, surface liquid V1–V2, deformable existence V1/V2/V5, unknown material
 plume / granular / viscoelastic / thin film are exempt (not checked) when material semantics are on.
 """
 from __future__ import annotations
-from dataclasses import dataclass, field, replace
+from dataclasses import MISSING, dataclass, field, fields, replace
 import numpy as np
 from .series import ObjSeries
 
@@ -204,6 +204,21 @@ class Thresholds:
     ci: dict = field(default_factory=dict)           # threshold -> (lo, hi) scene-bootstrap 95% CI
     pooled_material: bool = False
     alpha: float = 0.01
+    # v2 (12/08, prereg §14): within-video tolerance for liquid quantities without a dataset θ
+    self_k: dict = field(default_factory=dict)       # W -> k (99% quantile of |Δ|/σ on CN-train quiet windows)
+    self_null: dict = field(default_factory=dict)    # W -> sorted |Δ|/σ of those windows (for Z)
+    self_floor: float = 0.02
+    self_min_windows: int = 4
+
+    def __setstate__(self, state: dict):
+        """θ tables pickled before a field was added (the v1 calib files lack self_k ...) get its default."""
+        self.__dict__.update(state)
+        for f in fields(self):
+            if f.name not in self.__dict__:
+                if f.default is not MISSING:
+                    self.__dict__[f.name] = f.default
+                elif f.default_factory is not MISSING:
+                    self.__dict__[f.name] = f.default_factory()
 
     def key_mat(self, m: str) -> str:
         if self.pooled_material:
@@ -218,6 +233,48 @@ def in_pour_ctx(s: ObjSeries, a: float | None = None, b: float | None = None) ->
     return any(r.kind == POUR_CTX for r in s.active_rels(a, b))
 
 
+SELF_MATS = ("liquid", "liquid_surface")
+QUIET_MARGIN = 0.5      # v2: a quiet window has no relation within this many seconds (clips are only 5–8 s long)
+SELF_PROXIES = ("level", "area3d")
+
+
+def self_active(th: Thresholds, s: ObjSeries, proxy: str) -> bool:
+    """v2: the within-video tolerance applies to this liquid quantity (switch on, no dataset θ for it)."""
+    return bool(getattr(th, "self_k", None)) and s.material in SELF_MATS and proxy in SELF_PROXIES
+
+
+def quiet_abs_deltas(s: ObjSeries, proxy: str, W: float, exclude=None) -> list:
+    """|Δ| of the object's quiet windows: no relation within QUIET_MARGIN s, not in an unknown context, both ends measured,
+    not overlapping `exclude` (the window under test)."""
+    out = []
+    for a in windows(s, W):
+        b = a + W
+        if exclude is not None and a < exclude[1] and b > exclude[0]:
+            continue
+        if s.in_unknown_context(a, b) or s.active_rels(a - QUIET_MARGIN, b + QUIET_MARGIN):
+            continue
+        d = norm_delta(s, a, b, W, None, proxy)
+        if np.isfinite(d):
+            out.append(abs(d))
+    return out
+
+
+def self_sigma(th: Thresholds, s: ObjSeries, proxy: str, W: float, exclude=None):
+    """Robust spread of the object's own quiet changes (1.4826·median|Δ|, floored), or None if too few windows."""
+    d = quiet_abs_deltas(s, proxy, W, exclude)
+    if len(d) < getattr(th, "self_min_windows", 4):
+        return None
+    return max(1.4826 * float(np.median(d)), getattr(th, "self_floor", 0.02))
+
+
+def self_z(th: Thresholds, W: float, ratio: float) -> float:
+    null = getattr(th, "self_null", {}).get(W)
+    if null is None or len(null) == 0 or not np.isfinite(ratio):
+        return np.nan
+    k = len(null) - np.searchsorted(null, ratio, side="left")
+    return float(-np.log10((k + 1) / (len(null) + 1)))
+
+
 def theta_of(th: Thresholds, s: ObjSeries, proxy: str, W: float, a: float | None = None, b: float | None = None,
              use_relations: bool = True):
     """θ for the window [a, b] of s. Inside pour_ctx (only when relations are used, i.e. R-full) the pouring-video
@@ -226,7 +283,13 @@ def theta_of(th: Thresholds, s: ObjSeries, proxy: str, W: float, a: float | None
     m = th.key_mat(s.material)
     if use_relations and in_pour_ctx(s, a, b):
         return th.theta.get((m, proxy, W, POUR_CTX))
-    return th.theta.get((m, proxy, W))
+    t = th.theta.get((m, proxy, W))
+    if t is None and self_active(th, s, proxy):          # v2: k_W × the object's own quiet spread
+        k = th.self_k.get(W)
+        sig = self_sigma(th, s, proxy, W, (a, b) if a is not None and b is not None else None)
+        if k is not None and sig is not None:
+            return k * sig
+    return t
 
 
 def admissible(th: Thresholds, s: ObjSeries, a: float, W: float, use_relations: bool, proxy: str,
@@ -340,6 +403,8 @@ def q1_filter(s: ObjSeries, th: Thresholds, cfg: dict, proxy: str, use_relations
     src = _src(s, proxy)
     if len(s.t) < 4:
         return s, [], 0
+    if self_active(th, s, proxy) and th.theta.get((th.key_mat(s.material), proxy, Ws)) is None:
+        return s, [], 0                                  # v2: the within-video σ already models this jitter
     bad = np.zeros(len(s.t), bool)
     cands, nseg = [], 0
     for a in np.arange(s.t[0], s.t[-1] - 1.0 + 1e-9, 0.5):
@@ -445,14 +510,20 @@ def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=T
                     src = _src(s, proxy)
                     med = np.nanmedian(src[mm]) if mm.any() else np.nan
                     b = theil_sen(s.t[mm], src[mm] / (med if proxy in RELATIVE and med > 1e-9 else 1.0))
-                    if not np.isfinite(b) or slope_thr is None or abs(b) <= slope_thr:
+                    if slope_thr is None and self_active(th, s, proxy):
+                        pat = "V3" if d < 0 else "V4"            # v2: the Δ over 1.5 s already exceeds k·σ
+                    elif not np.isfinite(b) or slope_thr is None or abs(b) <= slope_thr:
                         continue
-                    pat = "V3" if b < 0 else "V4"
+                    else:
+                        pat = "V3" if b < 0 else "V4"
                     t_rep = a
                 if pat not in allowed:
                     continue
                 C = _conf(s, a, a + W, rel_conf(s, a, a + W), proxy)
                 Z = z_score(th, (m, proxy, pat, W), r)
+                if not np.isfinite(Z) and self_active(th, s, proxy) and th.self_k.get(W):
+                    sig = lu[1] / th.self_k[W]                   # 𝒜 = [−kσ, kσ] here (no relation widened it)
+                    Z = self_z(th, W, abs(d) / sig) if sig > 0 else np.nan
                 events.append(Event(s.video_id, s.obj, s.material, pat, t_rep, a + W, r, Z, C, "continuous"))
 
     # discrete existence / count transitions (not passed through the residual)
@@ -534,6 +605,23 @@ def detect(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=T
                 C = _conf(s, rel.t_s, rel.t_e, rel.c, proxy)
                 Z = z_score(th, (m, proxy, "V6", dbin, _role(rel)), r)
                 events.append(Event(s.video_id, s.obj, s.material, "V6", rel.t_s, rel.t_e, r, Z, C, "continuous", tags))
+    if use_v6 and use_relations and not role_free and proxy == "level" and "V6" in allowed \
+            and self_active(th, s, proxy) and getattr(s, "ctx", {}).get("caption_pour"):
+        k6 = th.self_k.get(Ws)
+        for rel in s.rels:
+            if v6_spec(s, rel, th, cfg, proxy) is not None:
+                continue                                 # the dataset V6 rule already judges this pour
+            spec = v6_self_spec(s, rel, th, cfg, proxy)
+            if spec is None:
+                continue
+            sig, d = spec
+            thr = k6 * sig
+            if d <= thr:                                     # poured in, but the volume rose no more than noise
+                r = thr - d
+                tags = ("self",) + (("reverse",) if d < -thr else ())
+                C = _conf(s, rel.t_s, rel.t_e, rel.c, proxy)
+                events.append(Event(s.video_id, s.obj, s.material, "V6", rel.t_s, rel.t_e, r,
+                                    self_z(th, Ws, k6 + r / sig), C, "continuous", tags))
     for i, e in enumerate(events):                       # reverse tag on V1/V3 inside a pour interval of the sink
         if e.pattern in ("V1", "V3") and any(r.kind == "pour" and r.sign > 0 for r in s.active_rels(e.t, e.t_confirm)):
             events[i] = replace(e, tags=tuple(sorted(set(e.tags) | {"reverse"})))
@@ -566,6 +654,20 @@ def v6_spec(s: ObjSeries, rel, th: Thresholds, cfg: dict, proxy: str):
     return (l, u), dbin
 
 
+def v6_self_spec(s: ObjSeries, rel, th: Thresholds, cfg: dict, proxy: str):
+    """v2 V6: (σ, change over the pour) for a detected pour into this object lasting ≥ v6_min_cause_s, or None.
+    The change is the difference of 0.5 s medians on both sides (rel_delta), so its noise is the 0.5 s spread."""
+    if rel.kind != "pour" or rel.sign <= 0 or (rel.t_e - rel.t_s) < cfg["interaction"]["v6_min_cause_s"]:
+        return None
+    Ws = cfg["engine"]["windows"]["short"]
+    k6 = getattr(th, "self_k", {}).get(Ws)
+    sig = self_sigma(th, s, proxy, Ws, (rel.t_s, rel.t_e))
+    d = rel_delta(s, rel, cfg, proxy)
+    if k6 is None or sig is None or not np.isfinite(d):
+        return None
+    return sig, d
+
+
 def checkable(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v6=True, proxy=None,
               material_semantics=True) -> set:
     """Patterns that could actually be checked for this object (feature value −1 when never checkable)."""
@@ -578,7 +680,7 @@ def checkable(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v
     out = set()
     if proxy in ("size", "level", "area", "area3d"):
         for W, pats in ((Ws, ("V1", "V2")), (Wg, ("V3", "V4"))):
-            if W == Wg and th.slope.get((m, proxy)) is None:
+            if W == Wg and th.slope.get((m, proxy)) is None and not self_active(th, s, proxy):
                 continue
             for a in windows(s, W):
                 if not s.in_unknown_context(a, a + W) and admissible(th, s, a, W, use_relations, proxy) is not None \
@@ -591,6 +693,10 @@ def checkable(s: ObjSeries, th: Thresholds, cfg: dict, use_relations=True, use_v
         out |= {"V1", "V2"}
         if any(d.verified for d in s.disc):
             out.add("V5")
+    if use_v6 and use_relations and proxy == "level" and self_active(th, s, proxy) \
+            and getattr(s, "ctx", {}).get("caption_pour") \
+            and any(v6_self_spec(s, rel, th, cfg, proxy) is not None for rel in s.rels):
+        out.add("V6")
     if use_v6 and use_relations and proxy == "level":
         for rel in s.rels:
             if v6_spec(s, rel, th, cfg, proxy) is not None and \

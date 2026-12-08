@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
 
-def _series(vid, kind, rng):
+def _series(vid, kind, rng, liquid_jump=False):
     from test_engine import make
     t_n = 24                                                   # 6 s at 4 fps
     q = np.ones(t_n) + rng.normal(0, 0.01, t_n)
@@ -23,6 +23,8 @@ def _series(vid, kind, rng):
         q[12:] *= 0.4
     rig = make(vid, "rigid", q, seed=int(rng.integers(1e6)))
     lv = 0.5 + rng.normal(0, 0.005, t_n)
+    if liquid_jump:                                            # v2 smoke: the level jumps up by itself at 3 s
+        lv[12:] += 0.3
     liq = make(vid, "liquid", lv, seed=int(rng.integers(1e6)))
     liq = type(liq)(**{**liq.__dict__, "obj": "water#1"})
     T, H, W = 48, 240, 320                                     # 8 fps tracks for the PVBench re-implementation
@@ -34,7 +36,7 @@ def _series(vid, kind, rng):
                 cut_v6_reference=[], timing={})
 
 
-def test_chain_after_measurement(tmp_path):
+def _build(tmp_path, liquid_jump_p=False):
     from matter.pipeline import save
     rng = np.random.default_rng(0)
     rows = []
@@ -49,7 +51,8 @@ def test_chain_after_measurement(tmp_path):
     V.to_pickle(tmp_path / "videos.pkl")
     for r in rows:
         kind = "drop" if r["subset"] == "P" and rng.random() < 0.7 else "flat"
-        save(_series(r["video_id"], kind, rng), tmp_path / "series" / f"{r['video_id']}.pkl")
+        jump = liquid_jump_p and r["subset"] == "P" and kind == "flat"
+        save(_series(r["video_id"], kind, rng, jump), tmp_path / "series" / f"{r['video_id']}.pkl")
     (tmp_path / "features").mkdir()
     ids = np.array(V.video_id, object)
     y = (V.subset == "P").to_numpy(float)
@@ -61,7 +64,11 @@ def test_chain_after_measurement(tmp_path):
     gt = [dict(video_id=r["video_id"], t=3.0, pattern="V1", material="rigid", obj_cat="obj", complete=True)
           for r in rows if r["split"] == "test" and r["subset"] == "P"]
     pd.DataFrame(gt).to_csv(tmp_path / "results" / "gt_events_test.csv", index=False)
+    return rows, gt
 
+
+def test_chain_after_measurement(tmp_path):
+    rows, gt = _build(tmp_path)
     S = ["--set", f"paths.work={tmp_path}", "engine.min_scenes_theta=10", "engine.min_windows_theta=50",
          "engine.min_scenes_other=5", "fusion.epochs=3", "eval.bootstrap=20"]
     py = lambda *args: subprocess.run([sys.executable, *args], capture_output=True, text=True, cwd=ROOT)
@@ -111,3 +118,63 @@ def test_chain_after_measurement(tmp_path):
     sc = pd.read_csv(R / "scale_stats.csv").set_index("unit")["count"]
     assert sc["generated videos"] == 240 and sc["object tracks: rigid"] == 240
     assert "E3/full: M4-late - M0" in rep["paired"] and "E3/full: M4-late - M4-late-Unknown" in rep["paired"]
+
+
+def test_chain_v2_self_tolerance(tmp_path):
+    """run_v2.sh's steps with engine.liquid_tolerance=self: liquids get no dataset θ here (too few scenes), so every
+    liquid judgment comes from the within-video tolerance; the self-refilling P liquids must be found."""
+    import pickle
+    _build(tmp_path, liquid_jump_p=True)
+    S = ["--set", f"paths.work={tmp_path}", "engine.min_scenes_theta=10", "engine.min_windows_theta=50",
+         "engine.min_scenes_other=5", "fusion.epochs=3", "eval.bootstrap=20", "measure.level_proxy=volume",
+         "engine.liquid_tolerance=self"]
+
+    def run(script, *args):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / script), *S, *args], capture_output=True,
+                           text=True, cwd=ROOT)
+        assert r.returncode == 0, f"{script} {args}\n{r.stdout[-1500:]}\n{r.stderr[-3000:]}"
+        return r.stdout
+
+    run("06_calibrate.py", "--secondary")
+    th = pickle.load(open(tmp_path / "calib" / "thresholds_mat.pkl", "rb"))
+    assert th.self_k and all(np.isfinite(v) for v in th.self_k.values())
+    run("25_theta_diag.py")
+    run("07_run_rules.py")
+    ev = pickle.load(open(tmp_path / "results" / "rule_events.pkl", "rb"))["events"]
+    flat = [e for d in ev.values() for v in d.values() for e in v]        # setting -> video -> events
+    from matter.pipeline import load
+    jumped = set()
+    for f in (tmp_path / "series").glob("*.pkl"):
+        q = [o for o in load(f)["objs"] if o.material == "liquid"][0].q
+        if np.nanmedian(q[12:]) - np.nanmedian(q[:12]) > 0.15:
+            jumped.add(f.stem)
+    ev2 = [e for e in flat if e.material == "liquid" and e.pattern == "V2" and e.source == "continuous"]
+    hit = {e.video_id for e in ev2} & jumped
+    # here the synthetic CN liquids are plentiful, so liquids also get a dataset θ and v1's Q1 filter, which erases
+    # some noisy pre-jump samples; the self-tolerance path itself is checked in test_liquid_v2
+    assert len(jumped) >= 10 and len(hit) / len(jumped) >= 0.7, (len(hit), len(jumped))   # most refills are found
+    r_in = np.median([e.r for e in ev2 if e.video_id in jumped])           # excess over the tolerance
+    r_out = [e.r for e in ev2 if e.video_id not in jumped]                  # 1%-level windows of calm videos
+    assert not r_out or r_in > 5 * max(r_out), (r_in, max(r_out))
+    run("08_build_features.py")
+    run("10_train_fusion.py", "--task", "e3", "--vfeat-tag", "cf")
+    run("10b_late_fusion.py", "--task", "e3", "--vfeat-tag", "cf")
+    run("26_registered_analyses.py", "--split", "val", "--fusion-tag", "cf")
+    T = pd.read_csv(tmp_path / "results" / "registered_auroc_val_cf.csv")
+    assert {"M4", "M4-late"} <= set(T.model)
+    # prereg §15 script on a fake 200-sheet: 30 statements over train/val/test videos
+    vids = [f"v{i}" for i in range(1, 240, 8)]
+    K = pd.DataFrame(dict(id=range(1, len(vids) + 1), statement=[f"s{i} at 3.0s" for i in range(len(vids))],
+                          video_id=vids))
+    K.to_csv(tmp_path / "results" / "label_check_200_key.csv", index=False)
+    H = pd.DataFrame({"no": K.id, "사람_보존위반": ["Y" if i % 3 == 1 else "N" for i in range(1, 240, 8)],
+                      "사람_패턴": ["V2" if i % 3 == 1 else "" for i in range(1, 240, 8)], "statement": K.statement})
+    H.to_csv(tmp_path / "human.csv", index=False, encoding="utf-8-sig")
+    out = run("33_human_subset.py", "--human", str(tmp_path / "human.csv"))
+    assert "violation rate Y-N" in out
+    R = pd.read_csv(tmp_path / "results" / "human200_trainval.csv")
+    assert len(R) == sum(int(v[1:]) < 200 for v in vids) and set(R.verdict) <= set(
+        ["violation", "consistent", "no_theta", "unobserved", "untracked"])
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "33_human_subset.py"), *S, "--human",
+                        str(tmp_path / "human.csv"), "--split", "test"], capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode != 0 and "freeze" in r.stderr + r.stdout              # test only after the freeze

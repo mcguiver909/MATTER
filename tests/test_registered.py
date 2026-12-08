@@ -84,3 +84,20 @@ def test_llm_material_strata_keep_all_negatives():
     sel = np.array([x != "P" or "rigid" in l for x, l in zip(sub, labs)])
     rows = ra.table(ids, y, sel, {"R": np.array([.9, .1, .2, .3, .4, .5])}, "P material (LLM label): rigid")
     assert rows[0]["n_pos"] == 1 and rows[0]["n_neg"] == 4 and rows[0]["AUROC"] == 1.0
+
+
+def test_cascade_counts_within_video_tolerance_as_judged():
+    """v2 (prereg §14): a liquid without dataset θ is judged (consistent) when the within-video tolerance applies
+    and has enough quiet windows; with too few windows it stays no_theta."""
+    from matter.engine.core import Thresholds
+    from test_engine import make
+    th = Thresholds()
+    th.theta[("rigid", "size", 0.5)] = 0.1
+    long_liq = make("v", "liquid", np.full(32, 0.5))
+    short_liq = make("v", "liquid", np.full(6, 0.5))
+    assert ra.cascade([long_liq], th, 0.5, [], []) == "no_theta"            # v1: switch off
+    th.self_k = {0.5: 2.0, 1.5: 2.0}
+    assert ra.cascade([long_liq], th, 0.5, [], []) == "consistent"
+    assert ra.cascade([short_liq], th, 0.5, [], []) == "no_theta"
+    st = {r["indicator"]: r["stage"] for r in ra.indicator_verdicts([long_liq], th, 0.5, [], 0.5)}
+    assert st["level"] == "judged"

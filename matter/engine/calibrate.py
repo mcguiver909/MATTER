@@ -63,6 +63,9 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
     alpha = E["alpha"] if alpha is None else alpha
     Ws, Wg = E["windows"]["short"], E["windows"]["long"]
     th = Thresholds(pooled_material=pooled_material, alpha=alpha)
+    self_on = str(E.get("liquid_tolerance", "dataset")) == "self"     # v2 (12/08, prereg §14)
+    th.self_floor = float(E.get("self_floor", 0.02))
+    th.self_min_windows = int(E.get("self_min_windows", 4))
     A_theta, A_slope, A_kappa, A_dmin, A_eps = _Acc(), _Acc(), _Acc(), _Acc(), _Acc()
     disc_k, disc_n = defaultdict(int), defaultdict(int)
     disc_sc = defaultdict(set)
@@ -142,6 +145,26 @@ def calibrate(series: list[ObjSeries], scene_of: dict, cfg: dict, proxy_override
 
     for key in A_theta.v:
         th.theta[key] = q(A_theta, key, 1 - alpha, E["min_scenes_theta"], "theta", E.get("min_windows_theta", 0))
+
+    if self_on:                                              # v2: k_W from |Δ|/σ(leave-one-window-out), liquids pooled
+        from .core import SELF_MATS, SELF_PROXIES, QUIET_MARGIN, self_sigma
+        A_self = _Acc()
+        for s, m, proxy, sc in theta_jobs:
+            if s.material not in SELF_MATS or proxy not in SELF_PROXIES:
+                continue
+            for W in (Ws, Wg):
+                for a in windows(s, W):
+                    if s.in_unknown_context(a, a + W) or s.active_rels(a - QUIET_MARGIN, a + W + QUIET_MARGIN):
+                        continue
+                    d = norm_delta(s, a, a + W, W, None, proxy)
+                    sig = self_sigma(th, s, proxy, W, (a, a + W))
+                    if np.isfinite(d) and sig is not None:
+                        A_self.add((W,), abs(d) / sig, sc)
+        for key in list(A_self.v):
+            k = q(A_self, key, 1 - alpha, E["min_scenes_theta"], "self_k", E.get("min_windows_theta", 0))
+            if k is not None:
+                th.self_k[key[0]] = k
+                th.self_null[key[0]] = np.sort(np.asarray(A_self.v[key], float))
     for key in A_kappa.v:
         th.kappa[key] = q(A_kappa, key, E["kappa_q"], E["min_scenes_other"], "kappa")
     for key in A_dmin.v:

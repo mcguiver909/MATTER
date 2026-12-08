@@ -58,6 +58,15 @@ def table(ids, y, sel, scores: dict, label: str) -> list[dict]:
     return rows
 
 
+def has_tolerance(th, o, W: float = 0.5) -> bool:
+    """A dataset θ for this object's quantity, or (v2, prereg §14) the within-video tolerance with enough quiet
+    windows."""
+    from matter.engine.core import self_active, self_sigma
+    if any(k[:2] == (th.key_mat(o.material), o.proxy) for k in th.theta):
+        return True
+    return self_active(th, o, o.proxy) and self_sigma(th, o, o.proxy, W) is not None
+
+
 def cascade(objs: list, th, tau_c: float, events: list, check_conf) -> str:
     """Last stage a video reaches (12/08 §10.3): untracked / unobserved / no_theta, else judged as
     violation (a trusted event) or consistent (checks passed, no trusted event).
@@ -73,7 +82,7 @@ def cascade(objs: list, th, tau_c: float, events: list, check_conf) -> str:
             and np.isfinite(o.q).sum() >= 2]
     if not seen:
         return "unobserved"
-    if not any(any(k[:2] == (th.key_mat(o.material), o.proxy) for k in th.theta) for o in seen):
+    if not any(has_tolerance(th, o) for o in seen):
         return "no_theta"
     return "consistent"
 
@@ -101,7 +110,7 @@ def indicator_verdicts(objs: list, th, tau_c: float, events: list, Ws: float) ->
             stage = "not_observed"
         elif all(o.in_unknown_context(a, a + Ws) for a in ok):
             stage = "unknown_context"
-        elif not any(k[:2] == (th.key_mat(o.material), o.proxy) for k in th.theta):
+        elif not has_tolerance(th, o, Ws):
             stage = "no_theta"
         else:
             stage = "judged"

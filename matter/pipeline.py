@@ -231,6 +231,10 @@ def _legacy_tracks(P, cfg):
     return link_tracks(tracks, P["fps"], None, max_gap_s=cfg["measure"]["persistent_check_s"])
 
 
+# v2 (12/08, prereg §14): the prompt asks for a pour / fill; used only to gate V6, never as a verdict
+CAPTION_POUR = re.compile(r"\b(pour|pours|poured|pouring|fill|fills|filled|filling|refill|refills|refilled|refilling)\b")
+
+
 def measure(row, P: dict, cfg) -> dict:
     """Stage B: build ObjSeries for audited objects."""
     M = cfg["measure"]
@@ -244,6 +248,7 @@ def measure(row, P: dict, cfg) -> dict:
     ts = np.asarray(P["times"], float)
     recheck = P.get("recheck", {})
     use_cam = M.get("camera_correction", True)
+    caption_pour = bool(CAPTION_POUR.search(str(row.get("caption", "") or "").lower()))
 
     # F6: collective / vague prompts (collection, pair, item ...) are not audited as single objects
     generic_excluded = sorted({tr["prompt"] for tr in tracks if tr["prompt"] in GENERIC})
@@ -635,6 +640,7 @@ def measure(row, P: dict, cfg) -> dict:
                       c_trk, c_meas, disc, alt={"nocam": q_nocam} if series_mat == "rigid" else {},
                       chan=chan if (chan is not None and M.get("level_channel_split", True)) else None)
         o.rels += pending_rels.pop(k, [])
+        o.ctx = {"caption_pour": caption_pour}           # v2 (12/08): the prompt asks for pouring / filling
         objs.append(o)
         obj_of[k] = o
 
