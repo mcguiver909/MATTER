@@ -4,7 +4,8 @@
   G5  AUROC within liquid-present / liquid-absent videos; the 'liquid present' indicator alone as a score
   G4  M0 and M4 (and R-full) on the same evaluable set (R-full not Unknown), with positives / negatives;
       'not computable' when one class is left
-  G6  coverage cascade per subset: all -> tracked -> material observed -> θ exists -> candidate, and the
+  G6  coverage cascade per subset: all -> tracked -> observed -> calibrated -> judged (violation / consistent; §10.3),
+      per-indicator Unknown reasons, and the
       risk–coverage curve over τ_C for R-full with its area (AURC, risk = 1 − AUROC on the evaluable videos)
   G9  --freeze: copies every 12/12 output (scores per model and seed, rule events, θ tables, settings, video table
       with scene / material ids, resolved config, code version) to results/frozen_<tag>/ with a SHA-256 manifest
@@ -57,7 +58,8 @@ def table(ids, y, sel, scores: dict, label: str) -> list[dict]:
 
 
 def cascade(objs: list, th, tau_c: float, events: list, check_conf) -> str:
-    """Last stage a video reaches: untracked / unobserved / no_theta / no_candidate / candidate."""
+    """Last stage a video reaches (12/08 §10.3): untracked / unobserved / no_theta, else judged as
+    violation (a trusted event) or consistent (checks passed, no trusted event)."""
     obj = [o for o in objs if o.obj.split("#")[0] not in TOOLS]
     if not obj:
         return "untracked"
@@ -67,7 +69,40 @@ def cascade(objs: list, th, tau_c: float, events: list, check_conf) -> str:
         return "unobserved"
     if not any(any(k[:2] == (th.key_mat(o.material), o.proxy) for k in th.theta) for o in seen):
         return "no_theta"
-    return "candidate" if trusted(events, tau_c) else "no_candidate"
+    return "violation" if trusted(events, tau_c) else "consistent"
+
+
+def indicator_verdicts(objs: list, th, tau_c: float, events: list, Ws: float) -> list[dict]:
+    """Per object x indicator (§10.3). Existence: judged when the object is tracked (violation = trusted
+    discrete V1/V2 on it). Quantity: not_observed (no window with valid values at both ends) / unknown_context /
+    no_theta / judged -> violation (trusted continuous event on it) or consistent."""
+    from matter.engine.core import windows, _src
+    tr = trusted(events, tau_c)
+    out = []
+    for o in objs:
+        if o.obj.split("#")[0] in TOOLS:
+            continue
+        ev_o = [e for e in tr if e.obj == o.obj]
+        disc = any(e.source == "discrete" for e in ev_o)
+        out.append(dict(obj=o.obj, material=o.material, indicator="existence", stage="judged",
+                        verdict="violation" if disc else "consistent"))
+        if o.material in EXEMPT or o.proxy not in ("size", "level", "area3d", "area"):
+            continue
+        src = _src(o, o.proxy)
+        ok = [a for a in windows(o, Ws)
+              if np.isfinite(src[int(np.argmin(abs(o.t - a)))]) and np.isfinite(src[int(np.argmin(abs(o.t - a - Ws)))])]
+        if not ok:
+            stage = "not_observed"
+        elif all(o.in_unknown_context(a, a + Ws) for a in ok):
+            stage = "unknown_context"
+        elif not any(k[:2] == (th.key_mat(o.material), o.proxy) for k in th.theta):
+            stage = "no_theta"
+        else:
+            stage = "judged"
+        verdict = ("violation" if any(e.source != "discrete" for e in ev_o) else "consistent") \
+            if stage == "judged" else "unknown"
+        out.append(dict(obj=o.obj, material=o.material, indicator=o.proxy, stage=stage, verdict=verdict))
+    return out
 
 
 def aurc(curve: pd.DataFrame) -> float:
@@ -176,16 +211,26 @@ def main():
     evs, cc = settings["events"].get("R-full", {}), settings["check_conf"].get("R-full", {})
     stage = {v: cascade(data[v]["objs"], th, tc, evs.get(v, []), cc.get(v, [])) if v in data else "untracked"
              for v in ids}
-    order = ["untracked", "unobserved", "no_theta", "no_candidate", "candidate"]
+    order = ["untracked", "unobserved", "no_theta", "consistent", "violation"]
     cas = []
     for s_ in ("P", "HN", "CN"):
         st = [stage[v] for v, x in zip(ids, sub) if x == s_]
         n = len(st)
-        reach = {k: sum(order.index(x) >= order.index(k) for x in st) for k in order}
-        cas.append(dict(subset=s_, all=n, tracked=reach["unobserved"], observed=reach["no_theta"],
-                        theta=reach["no_candidate"], candidate=reach["candidate"],
-                        stop_unobserved=st.count("unobserved"), stop_no_theta=st.count("no_theta"),
-                        stop_no_candidate=st.count("no_candidate"), stop_untracked=st.count("untracked")))
+        judged = st.count("consistent") + st.count("violation")
+        cas.append(dict(subset=s_, all=n, tracked=n - st.count("untracked"),
+                        observed=n - st.count("untracked") - st.count("unobserved"), judged=judged,
+                        violation=st.count("violation"), consistent=st.count("consistent"),
+                        unknown_untracked=st.count("untracked"), unknown_unobserved=st.count("unobserved"),
+                        unknown_no_theta=st.count("no_theta"), evaluable_rate=judged / n if n else np.nan))
+    Ws = cfg["engine"]["windows"]["short"]
+    ind = []
+    for v, x in zip(ids, sub):
+        if v in data:
+            for r in indicator_verdicts(data[v]["objs"], th, tc, evs.get(v, []), Ws):
+                ind.append(dict(video_id=v, subset=x, **r))
+    IND = pd.DataFrame(ind)
+    reasons = (IND.groupby(["subset", "indicator", "stage", "verdict"]).size().rename("n").reset_index()
+               if len(IND) else IND)
     curve = []
     for t in sorted(set([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, tc])):
         sc = np.array([video_score(evs.get(v, []), cc.get(v, []), t)[0] for v in ids])
@@ -199,6 +244,7 @@ def main():
     tag = f"{a.split}{FT}"
     T.to_csv(R / f"registered_auroc_{tag}.csv", index=False)
     C.to_csv(R / f"registered_cascade_{tag}.csv", index=False)
+    reasons.to_csv(R / f"registered_indicator_reasons_{tag}.csv", index=False)
     curve.to_csv(R / f"registered_risk_coverage_{tag}.csv", index=False)
     json.dump(dict(split=a.split, n=len(ids), n_pos=int(y.sum()), AURC_R_full=aurc(curve), tau_c=tc,
                    cascade=cas), open(R / f"registered_{tag}.json", "w"), indent=2, default=float)

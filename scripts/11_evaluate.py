@@ -26,6 +26,7 @@ from matter.eval.metrics import (auroc, ap, operating_point, tpr_at_fpr_curve, u
 
 p = parser(__doc__)
 p.add_argument("--gt-events", default=None)
+p.add_argument("--require-e5", action="store_true", help="fail if E5 cannot be computed (Monday chain)")
 p.add_argument("--no-bootstrap", action="store_true")
 p.add_argument("--fusion-tag", default="", help="'cf': fusion scores trained on cross-fitted VideoMAE features")
 a, cfg = setup(p)
@@ -194,18 +195,30 @@ out = dict(video=report, paired=paired, coverage=coverage.to_dict("records"), co
 if "E1/full" in report and "E2/full" in report and "M0" in report["E1/full"]["models"]:
     out["H1_M0_E1_minus_E2"] = report["E1/full"]["models"]["M0"]["AUROC"] - report["E2/full"]["models"]["M0"]["AUROC"]
 
+SCOPE = ("V1", "V2", "V3", "V4")                      # 12/08 pre-registration §10.1–10.2: main E5 scope
+if a.require_e5 and not a.gt_events:
+    raise SystemExit("E5 FAILED: --gt-events is required (pre-registration §10.2); run 17_build_gt_events.py")
 if a.gt_events:
     gt = pd.read_csv(a.gt_events)
+    if gt.empty or gt.t.notna().sum() == 0:
+        raise SystemExit(f"E5 FAILED: {a.gt_events} has no timed expert events")
     pred_ev = settings["events"]["R-full"]
     tau_c = settings["chosen"]["R-full"]["tau_c"]
     e5 = {}
-    for name, g in [("recorded", gt)] + ([("complete_subset", gt[gt.get("complete", False) == True])]  # noqa: E712
-                                          if "complete" in gt else []):
+    tol = cfg["eval"]["match_tolerance_s"]
+    groups = [("main_V1-V4", gt[gt.pattern.isin(SCOPE)], True), ("all_recorded", gt, False)]
+    if "complete" in gt:
+        groups.append(("complete_subset", gt[gt.complete == True], True))  # noqa: E712
+    for name, g, scoped in groups:
         vids = set(g.video_id)
         pred = [dict(video_id=e.video_id, t=e.t, pattern=e.pattern, material=e.material, obj_cat=e.obj.split("#")[0])
-                for v in vids for e in trusted(pred_ev.get(v, []), tau_c)]
-        e5[name] = {lvl: match_events(g.to_dict("records"), pred, cfg["eval"]["match_tolerance_s"], lvl)
+                for v in vids for e in trusted(pred_ev.get(v, []), tau_c) if not scoped or e.pattern in SCOPE]
+        e5[name] = {lvl: match_events(g.to_dict("records"), pred, tol, lvl)
                     for lvl in ("time", "time+pattern", "time+object")}
+    pd.DataFrame(e5["main_V1-V4"]["time"]["pairs"]).to_csv(R / f"e5_pairs{FT}.csv", index=False)
+    for name in e5:
+        for lvl in e5[name]:
+            e5[name][lvl].pop("pairs", None)
     # precision above counts predictions only in videos with a recorded event; false alarms elsewhere are
     # reported separately: trusted events per test CN / HN video and the share of those videos with any
     for sub in ("CN", "HN"):

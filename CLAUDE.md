@@ -65,5 +65,6 @@
 ## 6. 다음 할 일 (자세한 건 RUNBOOK, 12/7 늦은 밤 갱신)
 - 12/7 밤 코드 추가: M1–M4 측정 스위치, `24`(사람 대 코드 세 지표), `27`(사전 등록 순서로 채택), `25`(θ 진단), `26`(등록 분석·동결), `run_chain.sh`. 사전 등록 9절.
 - **12/11(금)**: `bash scripts/run_chain.sh fri` 한 줄(채택 → 전체 재측정 → 05b --redo → 06 --secondary → 25 → 07 → 08 --caption → 10 cf → 26 val). 실패하면 그 단계에서 멈추고, 같은 명령을 다시 치면 이어서 돈다.
-- **12/14(월)**: val 결과·θ 진단 확인 → `bash scripts/run_chain.sh mon`(동결 → 11 test 1회 → 26 test → 18).
+- **12/14(월)**: val 결과·θ 진단 확인 → `bash scripts/run_chain.sh mon`(17 정답 사건 → 동결 → 11 test 1회 + E5 → 26 test → 18 → 29 결과 그림 → 30 teaser 후보). 외부 판정기는 `run_external.sh dev`(금)·`test`(월), 별도 환경(docs/EXTERNAL_JUDGES.md).
+- 12/8 사전 등록 10절: 주 평가 범위 V1–V4, E5 n/N과 시점 오차 중앙값, Consistent는 판정까지 간 검사에서만, 외부 판정기 규칙 고정.
 - 12/16 발표, 12/20 보고서·코드 제출.

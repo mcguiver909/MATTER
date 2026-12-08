@@ -33,3 +33,19 @@ def test_theta_matches_calibrate_and_endpoint_median_removes_single_sample_spike
     assert T.loc[k, "theta_endmed"] < T.loc[k, "theta"]               # spikes no longer set θ
     assert T.loc[k, "top_share_spike"] > 0.5
     assert T.loc[k, "theta_loso_min"] <= T.loc[k, "theta"] <= T.loc[k, "theta_loso_max"]
+
+
+def test_funnel_counts_scenes_and_windows_monotone():
+    from matter.config import load_config
+    from matter.engine.calibrate import calibrate
+    from test_engine import make
+    S = [make(f"cn{i}", "rigid", np.ones(24), seed=i) for i in range(30)]
+    S[0].q[:] = np.nan                                     # never measured
+    scene = {s.video_id: f"sc{i // 2}" for i, s in enumerate(S)}
+    cfg = load_config(overrides=["engine.min_scenes_theta=5", "engine.min_windows_theta=10"])
+    th = calibrate(S, scene, cfg, n_boot=0)
+    F = td.funnel(S, scene, th, cfg)
+    g = F[(F.mat == "rigid") & (F.W == 0.5)].sort_values("stage_order")
+    assert list(g.stage) == list(td.STAGES)
+    assert (g.windows.diff().dropna() <= 0).all() and (g.scenes.diff().dropna() <= 0).all()
+    assert g.scenes.iloc[0] == 15 and g.windows.iloc[1] < g.windows.iloc[0]

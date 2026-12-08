@@ -13,7 +13,9 @@
    windows above θ under each variant. Adopt only if both 0.5 s and 1.5 s suppress normal spikes and keep real
    changes (decided by people from these tables; this script only reports).
 
-Outputs  work/theta_diag/{top_windows.csv, theta_summary.csv, real_changes.csv, exceed_rates.csv}
+4. Evidence funnel (12/08 §10.3, Fig. 3c): windows and independent scenes surviving each stage per indicator.
+
+Outputs  work/theta_diag/{funnel.csv, top_windows.csv, theta_summary.csv, real_changes.csv, exceed_rates.csv}
 """
 from __future__ import annotations
 from collections import defaultdict
@@ -64,6 +66,49 @@ def collect(series, scene_of, th, cfg, h: float, ref_stable=True):
                                  n_valid=int(np.isfinite(src[mm]).sum()), n_samples=int(mm.sum()),
                                  chan_a=None if ch is None else ch[ia], chan_b=None if ch is None else ch[ib],
                                  spike_a=spike(ia), spike_b=spike(ib)))
+    return pd.DataFrame(rows)
+
+
+STAGES = ("all_windows", "both_ends_measured", "outside_unknown_context", "away_from_interactions")
+
+
+def funnel(series, scene_of, th, cfg) -> pd.DataFrame:
+    """Evidence funnel (12/08 §10.3, Fig. 3c): per material key, proxy and window, how many CN-train windows and
+    independent source scenes survive each stage before calibration. The last stage is what calibrate() can use
+    (the reference-stability check may drop a few more). Plus the pour V6 bound: CN scenes with a pour of >= 2 s
+    whose sink level is measured at both ends."""
+    E = cfg["engine"]
+    Ws, Wg = E["windows"]["short"], E["windows"]["long"]
+    acc = defaultdict(lambda: {st: [0, set()] for st in STAGES})
+    pour = defaultdict(set)
+    for s in series:
+        if s.material in EXEMPT or s.proxy not in CONT:
+            continue
+        m, proxy, sc = th.key_mat(s.material), s.proxy, scene_of[s.video_id]
+        src = _src(s, proxy)
+        for W in (Ws, Wg):
+            for a in windows(s, W):
+                ia, ib = int(np.argmin(abs(s.t - a))), int(np.argmin(abs(s.t - a - W)))
+                passed = [True, bool(np.isfinite(src[ia]) and np.isfinite(src[ib]))]
+                passed.append(passed[-1] and not s.in_unknown_context(a, a + W))
+                passed.append(passed[-1] and not s.active_rels(a - 1.0, a + W + 1.0))
+                for st, ok in zip(STAGES, passed):
+                    if ok:
+                        acc[(m, proxy, W)][st][0] += 1
+                        acc[(m, proxy, W)][st][1].add(sc)
+        for r in s.rels:
+            if r.kind == "pour" and r.sign > 0 and r.t_e - r.t_s >= 2.0:
+                ia, ib = int(np.argmin(abs(s.t - r.t_s))), int(np.argmin(abs(s.t - r.t_e)))
+                if np.isfinite(src[ia]) and np.isfinite(src[ib]):
+                    pour[(m, proxy)].add(sc)
+    rows = []
+    for (m, proxy, W), d in acc.items():
+        for k, st in enumerate(STAGES):
+            rows.append(dict(mat=m, proxy=proxy, W=W, stage_order=k, stage=st, windows=d[st][0],
+                             scenes=len(d[st][1]), theta=th.theta.get((m, proxy, W), np.nan)))
+    for (m, proxy), scs in pour.items():
+        rows.append(dict(mat=m, proxy=proxy, W="pour", stage_order=3, stage="pour_sink_measured", windows=np.nan,
+                         scenes=len(scs), theta=np.nan))
     return pd.DataFrame(rows)
 
 
@@ -143,6 +188,7 @@ def main():
                            if k.d_endmed.notna().any() and np.isfinite(t.theta_endmed) else np.nan))
     out = wd(cfg, a.out)
     out.mkdir(parents=True, exist_ok=True)
+    funnel(cn, scene_of, th, cfg).to_csv(out / "funnel.csv", index=False)
     top.to_csv(out / "top_windows.csv", index=False)
     T.to_csv(out / "theta_summary.csv", index=False)
     RC.to_csv(out / "real_changes.csv", index=False)

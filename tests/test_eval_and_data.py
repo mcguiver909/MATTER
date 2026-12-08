@@ -102,3 +102,15 @@ def test_cap_subsets_zero_and_none():
     out = cap_subsets(v, {"P_unk": 0, "CN": None}, 0, set())
     assert (out.subset == "P_unk").sum() == 0 and (out.subset == "P_unk_rest").sum() == 20
     assert (out.subset == "CN").sum() == 20
+
+
+def test_match_events_reports_n_over_N_and_median_time_error():
+    gt = [dict(video_id="a", t=1.0, pattern="V1"), dict(video_id="a", t=3.0, pattern="V1"),
+          dict(video_id="b", t=2.0, pattern="V2")]
+    pred = [dict(video_id="a", t=1.2, pattern="V1"), dict(video_id="b", t=2.4, pattern="V2"),
+            dict(video_id="b", t=4.0, pattern="V2")]
+    r = match_events(gt, pred, 0.5, "time")
+    assert r["matched"] == "2/3" and r["n_matched"] == 2 and r["N_gt"] == 3
+    assert abs(r["median_abs_dt"] - 0.3) < 1e-9 and len(r["pairs"]) == 2
+    r0 = match_events(gt, [dict(video_id="a", t=9.0)], 0.5, "time")
+    assert r0["matched"] == "0/3" and r0["median_abs_dt"] is None

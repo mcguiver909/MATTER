@@ -47,6 +47,23 @@ def test_cascade_stages_and_aurc():
     assert ra.cascade([nan], th, 0.5, [], []) == "unobserved"
     liq = make("v", "liquid", np.ones(8))
     assert ra.cascade([liq], th, 0.5, [], []) == "no_theta"
-    assert ra.cascade([make("v", "rigid", np.ones(8))], th, 0.5, [], []) == "no_candidate"
+    assert ra.cascade([make("v", "rigid", np.ones(8))], th, 0.5, [], []) == "consistent"
     c = pd.DataFrame(dict(coverage=[0.2, 0.6, 1.0], risk=[0.1, 0.2, 0.3]))
     assert abs(ra.aurc(c) - 0.2) < 1e-9
+
+
+def test_indicator_verdicts_consistent_only_when_judged():
+    from matter.engine.core import Thresholds
+    from test_engine import make
+    th = Thresholds()
+    th.theta[("rigid", "size", 0.5)] = 0.1
+    rig = make("v", "rigid", np.ones(12))
+    liq = make("v", "liquid", np.ones(12))
+    gone = make("v", "rigid", np.full(12, np.nan))
+    gone.obj = "box#2"
+    rows = {(r["obj"], r["indicator"]): r for r in ra.indicator_verdicts([rig, liq, gone], th, 0.5, [], 0.5)}
+    q = lambda o: rows[(o.obj, o.proxy)]
+    assert q(rig)["verdict"] == "consistent" and q(rig)["stage"] == "judged"
+    assert q(liq)["verdict"] == "unknown" and q(liq)["stage"] == "no_theta"
+    assert q(gone)["verdict"] == "unknown" and q(gone)["stage"] == "not_observed"
+    assert rows[(rig.obj, "existence")]["verdict"] == "consistent"

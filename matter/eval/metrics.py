@@ -64,6 +64,7 @@ def match_events(gt: list[dict], pred: list[dict], tol=0.5, level="time"):
     unevaluable = [g for g in gt if need and not g.get(need)]
     gt = [g for g in gt if not need or g.get(need)]
     TP = 0
+    dts, pairs = [], []                               # matched |time error| (12/08 §10.2 B1) and the pairs
     vids = {g["video_id"] for g in gt} | {p["video_id"] for p in pred}
     for v in vids:
         G = [g for g in gt if g["video_id"] == v]
@@ -81,12 +82,21 @@ def match_events(gt: list[dict], pred: list[dict], tol=0.5, level="time"):
         c2 = np.where(cost < BIG, cost - BIG / 2, 0.0)
         r, c = linear_sum_assignment(c2)
         TP += int(sum(cost[i, j] < BIG for i, j in zip(r, c)))
+        for i, j in zip(r, c):
+            if cost[i, j] < BIG:
+                dts.append(float(cost[i, j]))
+                pairs.append(dict(video_id=v, t_gt=float(G[i]["t"]), t_pred=float(Pp[j]["t"]),
+                                  pattern_gt=G[i].get("pattern"), pattern_pred=Pp[j].get("pattern"),
+                                  obj_pred=Pp[j].get("obj_cat")))
     FP = len(pred) - TP
     FN = len(gt) - TP
     P = TP / (TP + FP) if TP + FP else np.nan
     R = TP / (TP + FN) if TP + FN else np.nan
     F1 = 2 * P * R / (P + R) if P and R and np.isfinite(P) and np.isfinite(R) and P + R > 0 else (0.0 if TP == 0 and (TP + FP) and (TP + FN) else np.nan)
-    return dict(TP=TP, FP=FP, FN=FN, P=P, R=R, F1=F1, unevaluable=len(unevaluable))
+    return dict(TP=TP, FP=FP, FN=FN, P=P, R=R, F1=F1, unevaluable=len(unevaluable),
+                n_matched=TP, N_gt=len(gt), matched=f"{TP}/{len(gt)}",
+                median_abs_dt=float(np.median(dts)) if dts else None,
+                p90_abs_dt=float(np.quantile(dts, 0.9)) if dts else None, pairs=pairs)
 
 
 # ------------------------------------------------------------------ scene bootstrap

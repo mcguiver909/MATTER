@@ -92,7 +92,10 @@ S="--set paths.videos=/data/physion_eval/videos paths.metadata=/data/physion_eva
 |   | `python scripts/10_train_fusion.py $S --vfeat-tag cf` | fusion models on the cross-fitted features (main; 3 seeds) |
 | 7 | `python scripts/26_registered_analyses.py $S --split val --fusion-tag cf` | registered strata (material, liquid present), same-set M0 / M4, coverage cascade, AURC |
 |   | `python scripts/26_registered_analyses.py $S --freeze 1214 --fusion-tag cf` | copy every output with a checksum manifest before the test run |
-|   | `python scripts/11_evaluate.py $S --fusion-tag cf --gt-events work/results/gt_events_test.csv` | test-set report, run once |
+|   | `python scripts/17_build_gt_events.py $S --split test` | expert time stamps of the test events (E5) |
+|   | `bash scripts/run_external.sh dev` / `test` | released physics judges (VideoCon-Physics, VideoPhy-2) as external baselines, in a separate environment ([docs/EXTERNAL_JUDGES.md](docs/EXTERNAL_JUDGES.md)) |
+|   | `python scripts/11_evaluate.py $S --fusion-tag cf --gt-events work/results/gt_events_test.csv --require-e5` | test-set report, run once (E5 on V1–V4 with matched / all events and the median time error) |
+|   | `python scripts/29_results_figure.py $S` · `python scripts/30_teaser_candidates.py $S` | results figure of the paper and teaser candidates, from saved outputs |
 
 Steps 3–7 as one resumable chain: `bash scripts/run_chain.sh fri` (measurement adoption → re-measure → calibration
 → rules → features → fusion → validation analyses) and `bash scripts/run_chain.sh mon` (freeze → test once →
@@ -152,8 +155,8 @@ matter/
   eval/         AUROC / AP / operating point, event matching, scene bootstrap
   pipeline.py   video -> per-object series      features.py   fixed-length summaries
   diagnostics.py   stress tests and evidence for error analysis
-scripts/        numbered steps 00–27, run_chain.sh and the demo
-tools/          review_viewer.html (label check), annotate.html (optional measurement marks)
+scripts/        numbered steps 00–30, run_chain.sh, run_external.sh and the demo
+tools/          review_viewer.html (label check), annotate.html (optional measurement marks), videophy2_rule_raw.py
 configs/        default.yaml, pilot list, excluded files
 tests/          CPU tests on synthetic data (python -m pytest)
 docs/           RUNBOOK.md (schedule), PREREGISTRATION_1207.md, MEASURE_FIX_PLAN.md, RUN_GPU.md, PLAN_AUDIT.md (12/4), figures
