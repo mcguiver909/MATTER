@@ -26,7 +26,7 @@ from .perception.sam3_tracker import to_tracks
 from .perception.linking import link_tracks, endpoint_crops
 from .measure.existence import detect_transitions, occlusion_flags, present_runs
 from .measure.rigid import rigid_quantity
-from .measure.liquid import container_geometry, liquid_surface_row
+from .measure.liquid import container_geometry, liquid_surface_row, volume_fraction, row_hull
 from .measure.interaction import detect_pour, detect_wipe, detect_cut
 from .measure.scale import frame_scale_series, common_mode_frames
 from .measure.guards import (touches_border, merge_duplicate_containers, union_masks, assign_container,
@@ -475,6 +475,9 @@ def measure(row, P: dict, cfg) -> dict:
                 obs_shallow = float(M.get("obs_shallow_ratio", 0.35))
                 obs_colfrac = float(M.get("obs_surface_colfrac", 0.4))
                 obs_fill = float(M.get("obs_column_fill", 0.5))
+                # 12/08 (exploratory): fill fraction by volume, slice-integrated along the container axis
+                vol_on = str(M.get("level_proxy", "height")) == "volume"
+                vol_tilt = float(M.get("volume_tilt_max_deg", 60))
                 ins_flag = np.zeros(len(S_idx), bool)
 
                 def why(i, t, r):
@@ -544,7 +547,7 @@ def measure(row, P: dict, cfg) -> dict:
                             continue
                     if not sides and solidity(cm) >= float(M.get("tilt_min_solidity", 0.92)):
                         g = container_geometry(cm)              # tilt only from an unoccluded, uncut mask
-                        if g is not None and g["tilt_reliable"] and g["tilt"] > M["tilt_max_deg"]:
+                        if g is not None and g["tilt_reliable"] and g["tilt"] > (vol_tilt if vol_on else M["tilt_max_deg"]):
                             why(i, t, "tilted")
                             continue
                     sr = liquid_surface_row(cm, lm, sm, c_top)
@@ -567,6 +570,18 @@ def measure(row, P: dict, cfg) -> dict:
                         if column_fill(liq, cm, row_s, c_bot) < obs_fill:
                             why(i, t, "no_column")
                             continue
+                    if vol_on:                                   # volume fraction needs the whole container
+                        if "B" in sides:
+                            why(i, t, "bottom_cut")
+                            continue
+                        shape = row_hull(cm | (liq if liq is not None else np.zeros_like(cm)))
+                        vf = volume_fraction(shape, lm, sm, c_top)
+                        if not vf["valid"]:
+                            why(i, t, "vol:" + vf["reason"])
+                            continue
+                        side[i] = ("abs", vf["q"], colfrac, Hc / wr if np.isfinite(wr) and wr > 0 else np.nan)
+                        why(i, t, "vol" + (":" + sides if sides else "") + f":{vf['q']:.2f}")
+                        continue
                     if "B" in sides:                             # bottom cut: rim-to-surface distance / rim width
                         if not np.isfinite(wr) or wr < 3:
                             why(i, t, "few_columns")

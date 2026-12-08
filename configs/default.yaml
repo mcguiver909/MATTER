@@ -83,6 +83,8 @@ measure:
   material_source: noun_table                 # M1: caption nouns outside the lexicon -> docs/noun_materials.csv (clip = old CLIP crop)
   noun_table: docs/noun_materials.csv
   level_channel_split: true                   # M4: per-sample level channel; a window across abs/rel -> Unknown
+  level_proxy: height                         # 12/08 exploratory: 'volume' = slice-integrated fill fraction (구분구적법), tilt-robust
+  volume_tilt_max_deg: 60                     # with level_proxy=volume the tilt guard is relaxed to this
   occlusion_depth: false                      # M3: occluder only if in front by depth; supports ignored; hand only over the surface line
   occlusion_depth_margin: 0.02                #     in front = depth smaller by > 2%
   observability: false                        # M2: level Unknown for steep views, shallow containers, short surface lines, no liquid column

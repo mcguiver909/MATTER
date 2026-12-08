@@ -88,3 +88,65 @@ def liquid_surface_row(container: np.ndarray, liquid: np.ndarray, stream: np.nda
     if len(surf) < min_cols:
         return None
     return float(np.median(surf)), len(surf) / max(len(cols), 1)
+
+
+def row_hull(mask: np.ndarray) -> np.ndarray:
+    """Fill each row of a mask between its leftmost and rightmost pixel (a glass mask often holes at the contents)."""
+    out = np.zeros_like(mask, dtype=bool)
+    for y in np.nonzero(mask.any(1))[0]:
+        xs = np.nonzero(mask[y])[0]
+        out[y, xs.min():xs.max() + 1] = True
+    return out
+
+
+def _segment_fraction(phi: np.ndarray) -> np.ndarray:
+    """Area fraction of a disc below a chord that cuts its diameter at relative position phi (0..1)."""
+    phi = np.clip(phi, 0.0, 1.0)
+    th = 2.0 * np.arccos(1.0 - 2.0 * phi)
+    return (th - np.sin(th)) / (2.0 * np.pi)
+
+
+def volume_fraction(container: np.ndarray, liquid: np.ndarray, stream: np.ndarray | None = None,
+                    top: int | None = None, slice_px: float = 2.0, min_slices: int = 8):
+    """Liquid volume / container volume by slicing (구분구적법), robust to container tilt and shape.
+
+    The container axis is the principal axis of its mask that is closer to vertical (as in container_geometry),
+    oriented from the bottom (larger image y) to the opening. The mask is cut into slices perpendicular to the
+    axis; each slice is a disc of diameter w (its width across the axis), volume ∝ w². The liquid fills a
+    fraction phi of the slice's width (liquid pixels / container pixels in the slice); since the surface is a
+    plane through the disc, the filled share of the disc is the circular-segment fraction of phi. An upright
+    cylinder gives h/H exactly. Returns dict(q, n_slices, valid, reason)."""
+    ys, xs = np.nonzero(container)
+    if len(ys) < 20:
+        return dict(q=np.nan, n_slices=0, valid=False, reason="no_container")
+    liq = liquid & container
+    if stream is not None:
+        liq = liq & ~stream
+    if top is not None:
+        liq = liq.copy()
+        liq[:top] = False
+    P = np.stack([xs, ys]).astype(float)
+    mu = P.mean(1, keepdims=True)
+    w, v = np.linalg.eigh(np.cov(P))
+    ang = [abs(np.degrees(np.arctan2(abs(v[0, i]), abs(v[1, i])))) for i in range(2)]
+    aniso = float(w.max() / max(w.min(), 1e-9))
+    ax = v[:, int(np.argmin(ang))] if aniso >= 1.15 else np.array([0.0, 1.0])
+    if ax[1] < 0:                                   # point from the opening (top) to the bottom
+        ax = -ax
+    s = ax @ (P - mu)                                # larger s = nearer the bottom
+    s_bot, s_top = s.max(), s.min()
+    L = s_bot - s_top
+    if L < min_slices * slice_px:
+        return dict(q=np.nan, n_slices=0, valid=False, reason="short")
+    nb = max(min_slices, int(np.ceil(L / slice_px)))
+    b = np.clip(((s_bot - s) / L * nb).astype(int), 0, nb - 1)   # bin 0 = bottom slice
+    width = np.bincount(b, minlength=nb).astype(float)            # container pixels per slice ∝ width × thickness
+    lm = liq[ys, xs]
+    filled = np.bincount(b, weights=lm.astype(float), minlength=nb)
+    ok = width > 0
+    if ok.sum() < min_slices:
+        return dict(q=np.nan, n_slices=int(ok.sum()), valid=False, reason="few_slices")
+    phi = np.where(ok, filled / np.maximum(width, 1e-9), 0.0)
+    vol = width ** 2                                               # disc volume ∝ diameter²
+    q = float(np.sum(vol * _segment_fraction(phi)) / np.sum(vol))
+    return dict(q=q, n_slices=int(ok.sum()), valid=True, reason="ok")
