@@ -87,6 +87,12 @@ def test_chain_after_measurement(tmp_path):
     assert "M4-late seed 0: val AUROC" in out
     run("10_train_fusion.py", "--task", "e3")
     run("26_registered_analyses.py", "--split", "val", "--fusion-tag", "cf")
+    out = run("34_rule_effects.py")                                   # prereg §16 (exploratory)
+    assert "matches rule_scores.pkl: True" in out
+    E = pd.read_csv(tmp_path / "results" / "rule_effects_val.csv")
+    assert {"ladder", "condition", "pattern_loo", "pattern_only", "flags"} <= set(E.view)
+    loo = E[(E.view == "pattern_loo") & (E.task == "E3 P vs HN+CN") & (E.model == "R-full -V1")]
+    assert len(loo) == 1 and loo.delta_lo.iloc[0] <= loo.delta.iloc[0] <= loo.delta_hi.iloc[0]
     run("31_scale_stats.py", "--level-marks", str(tmp_path / "none.csv"))
     run("26_registered_analyses.py", "--freeze", "test", "--fusion-tag", "cf")
     gtf = str(tmp_path / "results" / "gt_events_test.csv")
