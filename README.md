@@ -2,7 +2,7 @@
 
 # MATTER
 
-**Matter Matters: When Does a Generated Video Provide Evidence of a Material Conservation Violation?**
+**Matter Matters: Detecting Object Appearance and Disappearance in Generated Videos**
 
 Hyejin Kang · Jayeon Park — School of Convergence, Sungkyunkwan University · Intelligent Vision (COM3034), Fall 2026
 
@@ -10,52 +10,51 @@ Hyejin Kang · Jayeon Park — School of Convergence, Sungkyunkwan University ·
 
 <p align="center"><img src="docs/overview.png" width="92%" alt="MATTER overview"></p>
 
-Video generators often draw a scene that looks right while the **amount** of what is in it drifts: a fork
-vanishes from a hand, the water on a plate disappears, a block reappears from nowhere. Prior benchmarks document
-*that* this happens. MATTER asks **when a video actually provides evidence** of such a violation.
+Video generators often keep a scene looking right while its **objects** do not stay put: a spoon vanishes from a
+table, a block appears from nowhere. MATTER asks whether such an event can be **found, and pointed at**: which
+object appeared or vanished, and when.
 
-"Coffee is poured but the level stays the same" is evidence only if three conditions hold:
-
-1. **Expected change**: something entered (or was wiped, or cut) long enough for a change to show;
-2. **Observability**: the same surface or object is visible at both ends, not tilted or occluded;
-3. **Discrepancy**: the measured change falls outside what violation-free videos produce.
-
-If the surface was hidden, the right answer is to abstain. MATTER implements these conditions for rigid bodies
-and liquids and returns, per object, either an event (what changed, when, by how much) or the stage at which
-evidence ran out (output format; the values are illustrative):
+A missing mask is not evidence by itself. An object that went behind a box, left the frame or was split by the
+tracker is not gone. MATTER reports a vanish (V1, E: 1 → 0) or an appearance (V2, E: 0 → 1) only after the
+candidate passes a crop re-check around its time, was visible long enough before (or after) it, and can be checked
+for long enough inside the video; otherwise the candidate is held. Each event carries its object, time, rarity Z
+among violation-free videos and evidence confidence C:
 
 ```
-violation   plate / liquid surface   V1 vanish     t = 1.3 s   Z = 3.4   C = 0.86
-unknown     cup / liquid (level)     stage: unobserved   surface occluded at the window end
-unknown     cup / liquid (level)     stage: no_theta     fewer than 20 normal scenes to calibrate
-consistent  mug / rigid              tracked -> observed -> calibrated -> judged, no event
+violation   spoon / rigid    V1 vanish   t = 1.3 s   Z = 3.4   C = 0.86
+held        cup / rigid      V1 vanish   reason: short_run (visible < 0.5 s before it)
+consistent  ball / rigid     tracked, no verified appearance or disappearance
 ```
 
-A video is called *consistent* only after passing every stage; anything that stops earlier is *Unknown* with
-its stage, never "fine".
+**Scope and history.** MATTER was built as a per-material conservation auditor: relative volume a³ for rigid
+objects, fill level h/H for liquids, with interaction-aware admissible changes (pouring, wiping, cutting) and
+thresholds calibrated on violation-free videos. On the development split only the existence events gave reliable
+evidence (rigid size changes had to exceed about 58% within 0.5 s to stand out; liquids lacked violation-free
+calibration data and their masks flicker), so the evaluation reported here centres on rigid appearance and
+disappearance. The quantity rules stay in the code and in the pre-registered comparisons; why they fall short is
+reported as a limitation ([docs/PREREGISTRATION_1207.md](docs/PREREGISTRATION_1207.md) §13–§19).
 
 ## Highlights
 
-- **A per-object quantity that suits the material**: relative volume a³ for rigid objects, fill level h/H for
-  liquids in containers, area for surface liquids, measured with SAM 3.1, MoGe-3, RAFT, DINOv2 and CLIP (all
-  frozen). Monocular depth-scale drift is removed against the static background, so a camera dolly is not read
-  as a shrinking object.
-- **Expected change from interactions**: pouring, wiping and cutting set an admissible range 𝒜 = [l, u] and are
-  detected from evidence only, never from their outcome.
-- **Calibrated, not tuned**: every threshold is the (1 − α) quantile (α = 0.01) of violation-free training videos,
-  and exists only with at least 20 source scenes and 300 windows. Below that, the verdict is Unknown.
-- **Scope**: V1–V4 (vanish / appear, gradual decrease / increase) are the main evaluated patterns, V5 (recovery)
-  is supplementary, and V6 (pour without a level rise) is designed but cannot be calibrated on this data; the
-  evidence funnel shows why.
-- **Drop-in evidence for learned models**: a 41-d summary plugs into a VideoMAE-B classifier (M4), compared with
-  the plain VideoMAE baseline (M0), information-matched controls, and M4 with one condition removed at a time.
-  Training-video features are cross-fitted so M4 does not see overfit features.
+- **Verified existence events with object and time**: SAM 3.1 tracks the caption's nouns (DINOv2 re-links
+  identities); every vanish / appear candidate is re-checked on crops (v1b) and held when it cannot be checked.
+- **Physion-Eval-RAVE** (Rigid Appear–Vanish Events): the subset of Physion-Eval whose expert annotations describe
+  a rigid object appearing or vanishing, curated by a fixed rule before any score on it was computed; the expert
+  sentences give the times.
+- **Three questions, each against a baseline**: does MATTER flag these videos (vs. a fine-tuned VideoMAE-B, M0, and
+  M0 with MATTER features, M4, at the same false-alarm rate)? Does it point at the right moment (vs. M0 on sliding
+  windows, the raw tracker without checks, a constant and chance)? Does it name the right object?
+- **Calibrated, not tuned**: thresholds are quantiles of violation-free training videos with a minimum-data rule;
+  operating points are fixed on validation and test is read once (pre-registered).
 
 ## Paper ↔ code
 
 | In the paper | Produced by |
 |---|---|
-| Fig. 3a measured level vs. human marks | `24_level_vs_human.py` |
+| RAVE: detection, time, object (main analysis) | `44_rave_eval.py` (+ `45_m0_sliding.py` for the M0 time baseline) |
+| Registered E3: M0 vs M4 (and the rules) | `10_train_fusion.py`, `10b_late_fusion.py`, `11_evaluate.py`, `36_final_table.py` |
+| Existence check v1 vs v1b | `36_final_table.py`, `43_v1_vs_v1b_cases.py` |
+| Fig. 3a measured level vs. human marks (limitation) | `24_level_vs_human.py` |
 | Fig. 3b event times vs. expert time stamps (E5) | `11_evaluate.py --gt-events …` (`e5_pairs*.csv`) |
 | Fig. 3c evidence funnel, verdict stages | `25_theta_diag.py` (`funnel.csv`), `26_registered_analyses.py` (cascade) |
 | Fig. 3d generator × material × pattern | `29_results_figure.py` (draws all four panels) |
@@ -154,6 +153,24 @@ S="--set paths.videos=/data/physion_eval/videos paths.metadata=/data/physion_eva
 |   | `python scripts/29_results_figure.py $S` · `python scripts/30_teaser_candidates.py $S` | results figure of the paper and teaser candidates, from saved outputs |
 |   | `python scripts/31_scale_stats.py $S` (`--include-test` only after the test run) | scale of the study per unit: videos, scenes, frames, tracks, windows, interactions |
 
+**Physion-Eval-RAVE (prereg §19).** After the v1b run (`bash scripts/run_v1b.sh val`):
+
+```bash
+python scripts/44_rave_eval.py $S --split val                    # counts, A detection, B time, B' given a flag, C object
+CUDA_VISIBLE_DEVICES=0 python scripts/45_m0_sliding.py $S --split val
+python scripts/44_rave_eval.py $S --split val                    # again, now with the M0 sliding-window baseline
+python scripts/44_rave_eval.py $S --sheet --n 50                 # label-check list (val + test RAVE, fixed order)
+python scripts/44_rave_eval.py $S --precision --human <checker CSV>
+# test, once, after the freezes (the val thresholds and window rule are reused unchanged):
+CUDA_VISIBLE_DEVICES=0 python scripts/45_m0_sliding.py $S --split test
+python scripts/44_rave_eval.py $S --split test
+```
+
+Outputs in `work/results/`: `rave_counts_*`, `rave_detection_*`, `rave_time_*` (hit rates with chance),
+`rave_time_conditional_*`, `rave_time_diff_*` (bootstrap differences, median errors on videos both methods
+predicted), `rave_caption_ceiling_*`, `rave_time_videos_*` (per video, for figures), `rave_thresholds.json` and
+`m0_sw_rule.json` (fixed on val).
+
 Steps 3–7 as one resumable chain: `bash scripts/run_chain.sh fri` (measurement adoption → re-measure → calibration
 → rules → features → fusion → validation analyses) and `bash scripts/run_chain.sh mon` (freeze → test once →
 registered test analyses → sensitivity). Each finished step is recorded in `work/chain/` and skipped on a re-run.
@@ -174,7 +191,8 @@ follow with `tail -f work/chain.log`). Do not edit `run_chain.sh` while a chain 
 
 | | Model | Idea |
 |---|---|---|
-| Rule engines | **R-full (MATTER)** | material-aware quantities + material thresholds + interaction-conditioned 𝒜 (+ V6, Unknown here: its bound cannot be calibrated) |
+| Rule engines | **R-exist (MATTER, final)** | R-full's engine with existence events (V1/V2) only, on the v1b existence check |
+| | R-full | material-aware quantities + material thresholds + interaction-conditioned 𝒜 (+ V6, Unknown here: its bound cannot be calibrated) |
 | | R-mat → R-mat-obs → R-agn | ablation ladder: remove interactions, then material thresholds, then material quantities |
 | | R-pvb, R-pvb-cal | PVBench's object checks (size CV, count jumps) as published, and on MATTER's calibrated measurements |
 | Learned | **M0** | VideoMAE-B fine-tuned on the same labels (the course baseline) |
@@ -184,7 +202,12 @@ follow with `tail -f work/chain.log`). Do not edit `run_chain.sh` while a chain 
 | | M4-mat, M4-I, M4-Unknown, M4-V6 (and M4-late-…) | M4 (or M4-late) with one condition removed: material-specific quantity, interactions, abstention, missing expected change |
 | External | VideoCon-Physics, VideoPhy-2 judge | released physics judges on the same videos, reported only if they pass a format check on validation |
 
-Tasks: E1 P vs clean, E2 P vs other physics errors, **E3 P vs both (main)**, E4 any violation vs clean (learned
+RAVE (main analysis, prereg §19): RAVE videos vs clean / other physics errors / both, scored by AUROC and by the
+detection rate at the final rule's false-alarm rate (thresholds fixed on validation); one predicted time per video
+scored within ±0.5 s (±1 s) of any expert time or interval, against M0 on sliding windows, the earliest unverified
+track end / start, a constant and chance; object agreement for MATTER.
+
+Registered tasks: E1 P vs clean, E2 P vs other physics errors, **E3 P vs both (registered main)**, E4 any violation vs clean (learned
 models only; rule engines audit conservation), and E5: predicted V1–V4 events matched one-to-one to expert time
 stamps within ±0.5 s, reported as matched / all expert events with the median absolute time error. The main metric is AUROC, with AP, an operating point fixed on
 validation, and scene-level bootstrap CIs. Rule engines are scored on the full test set (Unknown = no evidence)

@@ -1,0 +1,20 @@
+# Object synonym groups for the supplementary object agreement of Physion-Eval-RAVE (prereg §19 C).
+# Written on 12/09 before any RAVE score was computed, from the rigid lexicon (matter/perception/prompts.py) and common
+# words for the same objects; not edited after seeing results. Main object agreement is exact (normalised) match.
+cup: [mug, glass, tumbler, measuring cup]
+bowl: [basin]
+plate: [saucer, dish]
+pan: [pot, skillet, frying pan, saucepan]
+bottle: [flask]
+container: [jar, can, tin, box, carton]
+box: [crate, case]
+block: [cube, brick, wooden block, toy block]
+ball: [sphere, marble, orb]
+stone: [rock, pebble]
+spoon: [ladle, scoop]
+knife: [blade]
+pen: [pencil, marker]
+pitcher: [jug, teapot, kettle]
+toy: [figure, figurine, doll]
+board: [cutting board, chopping board]
+coin: [token]

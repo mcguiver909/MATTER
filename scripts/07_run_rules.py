@@ -47,7 +47,7 @@ def cn_val_scores(name, fam, tc):
 
 rows, chosen, events, confs = [], {}, {}, {}
 engines = {"R-agn": [f"agn@{al}" for al in AGN_ALPHA_GRID], "R-agn-strict": ["agn_strict"], "R-agn-loose": ["agn_loose"],
-           "R-mat-obs": ["pooled"], "R-mat": ["mat"], "R-full": ["mat"]}
+           "R-mat-obs": ["pooled"], "R-mat": ["mat"], "R-full": ["mat"], "R-exist": ["mat"]}   # R-exist: prereg §17
 if "mat_cnhn" in TH:                                  # G1 (supplementary): θ from CN+HN train (06 --secondary)
     engines["R-full-cnhn"] = ["mat_cnhn"]
 for name, fams in engines.items():

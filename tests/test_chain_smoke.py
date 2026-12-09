@@ -67,6 +67,28 @@ def _build(tmp_path, liquid_jump_p=False):
     return rows, gt
 
 
+def _rave_inputs(tmp_path, rows, split, gt=True):
+    """Expert times for the split's P videos (3 s) and M0 window scores peaking at 3 s (45 would write these)."""
+    R = tmp_path / "results"
+    P = [r for r in rows if r["split"] == split and r["subset"] == "P"]
+    if gt:
+        pd.DataFrame([dict(video_id=r["video_id"], t=3.0, pattern="V1", material="rigid", obj_cat="cup") for r in P]
+                     ).to_csv(R / f"gt_events_{split}.csv", index=False)
+    st = tmp_path / "statements_llm.pkl"
+    if not st.exists():                                                # all P videos: one rigid V1 sentence each
+        pd.DataFrame([dict(video_id=r["video_id"], llm_conservation="yes", llm_material="rigid", llm_patterns=["V1"],
+                           llm_object="cup", statement=("between 2.8s and 3.2s the cup vanishes" if i % 2 else
+                                                        "the cup suddenly disappears at 3.0s"))
+                      for i, r in enumerate(rr for rr in rows if rr["subset"] == "P")]).to_pickle(st)
+    from matter.eval.rave import windows
+    w = []
+    for r in P:
+        for L in (1.0, 2.0):
+            for t0, t1 in windows(6.0, L, 0.25):
+                w.append(dict(video_id=r["video_id"], length=L, t0=t0, t1=t1, logit=-abs((t0 + t1) / 2 - 3.0)))
+    pd.DataFrame(w).to_csv(R / f"m0_sw_{split}.csv", index=False)
+
+
 def test_chain_after_measurement(tmp_path):
     rows, gt = _build(tmp_path)
     S = ["--set", f"paths.work={tmp_path}", "engine.min_scenes_theta=10", "engine.min_windows_theta=50",
@@ -99,6 +121,36 @@ def test_chain_after_measurement(tmp_path):
     Vz = pd.read_csv(viz / "viz_videos_val.csv")
     assert {"r_M0", "r_M4", "d_rank", "verdict", "rho_trusted"} <= set(Vz.columns)
     assert len(list((viz / "cards").glob("P_*.png"))) >= 4
+    out = run("36_final_table.py", "--v1", str(tmp_path), "--v1b", str(tmp_path))   # prereg §17 (same run as both)
+    F = pd.read_csv(tmp_path / "results" / "final_table_val.csv")
+    assert {"R-pvb", "R-full (v1)", "R-exist (v1b)"} <= set(F.model) and "adoption (prereg §17)" in out
+    assert (tmp_path / "results" / "relation_counts_val.csv").exists()
+    out = run("41_scene_pairs.py")                                       # prereg §19: counts only (no P/rigid here)
+    assert (tmp_path / "results" / "pairs" / "pair_counts.csv").exists()
+    _rave_inputs(tmp_path, rows, "val")                                  # prereg §19: RAVE A/B/C on val
+    out = run("44_rave_eval.py", "--v1", str(tmp_path), "--v1b", str(tmp_path))
+    R_ = tmp_path / "results"
+    A = pd.read_csv(R_ / "rave_detection_val.csv")
+    assert {"AUROC", "recall at the rule's FPR"} <= set(A.view) and "M0" in set(A.model)
+    T = pd.read_csv(R_ / "rave_time_val.csv")
+    assert T.method.str.startswith("M0-sw").any() and (T.hit.between(0, 1)).all()
+    rule = json.load(open(R_ / "m0_sw_rule.json"))
+    assert rule["length"] == 1.0 and rule["rule"] == "max"               # the synthetic peak sits at 3 s
+    assert T[T.method.str.startswith("M0-sw") & (T.tol == 0.5)].hit.iloc[0] == 1.0
+    assert T.method.str.startswith("constant (3.00s").any() and (T.method == "unverified track end/start").any()
+    CC = pd.read_csv(R_ / "rave_caption_ceiling_val.csv")
+    assert set(CC.status) == {"object in caption"}
+    thr = json.load(open(R_ / "rave_thresholds.json"))
+    assert "E3' vs HN+CN" in thr and "M0 seed-mean (flag)" in thr
+    CND = pd.read_csv(R_ / "rave_time_conditional_val.csv")
+    assert {"hit_given_flagged", "flagged", "fpr_matched"} <= set(CND.columns) and len(CND) >= 4
+    Dd = pd.read_csv(R_ / "rave_time_diff_val.csv")
+    assert {"all RAVE videos", "videos both flag"} <= set(Dd.on)
+    run("44_rave_eval.py", "--v1", str(tmp_path), "--sheet", "--n", "30")
+    n_rave = sum(r["subset"] == "P" and r["split"] in ("val", "test") for r in rows)
+    assert len(pd.read_csv(R_ / "rave_check30.csv")) == min(30, n_rave)
+    r = py(str(ROOT / "scripts" / "44_rave_eval.py"), *S, "--v1", str(tmp_path), "--v1b", str(tmp_path), "--split", "test")
+    assert r.returncode != 0 and "after the freezes" in (r.stdout + r.stderr)
     run("31_scale_stats.py", "--level-marks", str(tmp_path / "none.csv"))
     run("26_registered_analyses.py", "--freeze", "test", "--fusion-tag", "cf")
     gtf = str(tmp_path / "results" / "gt_events_test.csv")
@@ -106,6 +158,9 @@ def test_chain_after_measurement(tmp_path):
     run("11_evaluate.py", "--gt-events", gtf, "--require-e5")
     run("26_registered_analyses.py", "--split", "test", "--fusion-tag", "cf")
     run("18_sensitivity.py")
+    _rave_inputs(tmp_path, rows, "test", gt=False)                     # prereg §19 on test, after the freeze
+    run("44_rave_eval.py", "--v1", str(tmp_path), "--v1b", str(tmp_path), "--split", "test")
+    assert (tmp_path / "results" / "rave_time_test.csv").exists()
 
     R = tmp_path / "results"
     fus = pd.read_pickle(R / "fusion_scores_e3_cf.pkl")

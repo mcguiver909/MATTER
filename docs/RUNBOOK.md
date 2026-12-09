@@ -8,6 +8,25 @@
 
 **작업 방식**: Claude가 클라우드 사본에서 고치고 테스트 → 데스크탑 `Downloads\inspect_PhysionLabs__Physion-Eval\matter`가 GitHub 최신과 같은지 확인한 뒤 파일을 넣음 → 혜진이 PowerShell에서 commit·push → 서버 `~/ghj/matter`에서 `git pull` + 테스트. 서버 A창·B창의 tmux 작업은 Ctrl+C·exit 하지 않는다.
 
+## 0′. 12/9 갱신: Physion-Eval-RAVE (이 절이 아래보다 우선, 사전 등록 §19)
+
+메인 평가는 Physion-Eval-RAVE(강체 V1 사라짐 / V2 생김)의 검출·시점·물체. 등록한 E3(M0 대 M4)는 본문에 그대로 싣는다.
+v1b를 점수와 상관없이 채택하고 최종 규칙은 R-exist(v1b).
+
+1. 사전 등록 §19를 push한 뒤에 아래를 실행한다(커밋 시각 = 점수 전에 고정한 증거).
+2. val (12/9–13):
+   ```bash
+   bash scripts/run_v1b.sh val                                     # 아직 안 끝났으면
+   python scripts/44_rave_eval.py $S --split val                   # 개수, A, B, B', C, 캡션 상한
+   CUDA_VISIBLE_DEVICES=0 nohup python scripts/45_m0_sliding.py $S --split val > work/m0_sw_val.log 2>&1 &
+   python scripts/44_rave_eval.py $S --split val                   # 45가 끝난 뒤 다시: M0-sw 규칙과 기준값 고정
+   python scripts/44_rave_eval.py $S --precision --human work/results/label_check_200_jayeon.csv
+   python scripts/44_rave_eval.py $S --sheet --n 50                # 자연 확인용 목록 (점수 없음)
+   python scripts/15_review_stats.py $S --check-csv <1차본 CSV>    # 자연 1차본 (Y 75 · N 113 · U 12)
+   python scripts/15_review_stats.py $S --check-csv <최종본 CSV>   # 최종본 (Y 84 · N 106 · U 10), 논문 숫자
+   ```
+3. test (12/14, 동결 뒤 한 번): `run_chain.sh mon` → `run_v1b.sh test` → `45 --split test` → `44 --split test`.
+
 ## 0. 12/8 밤 갱신 (이 절이 아래 일정보다 우선)
 
 - 금요일 체인은 이미 끝났다(주 M4 = M4, val 0.6662 대 M4-late 0.6642, 사전 등록 12절).

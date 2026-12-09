@@ -316,6 +316,7 @@ def measure(row, P: dict, cfg) -> dict:
 
     # ---------------- per-object series
     objs, track_ok, occl_ratio, flicker = [], [], [], 0
+    exist_reasons: dict = {}
     present_cnt = unknown_cnt = 0
     obj_of = {}
     occ_by = {}
@@ -346,7 +347,8 @@ def measure(row, P: dict, cfg) -> dict:
                 lo, hi = (t, min(T, t + int(M["persistent_check_s"] * fps))) if kind == "vanish" else \
                     (max(0, t - int(M["persistent_check_s"] * fps)), t)
                 reseg[lo:hi] = np.maximum(reseg[lo:hi], sc)
-        if not recheck:
+        v1b = str(M.get("existence_check", "v1")) == "v1b"
+        if not recheck or v1b:                   # v1b: the same-name check runs for every object, not only without crops
             last_box = None
             for t in range(T):
                 if present_native[t]:
@@ -362,8 +364,18 @@ def measure(row, P: dict, cfg) -> dict:
                     iy = max(0, min(last_box[1] + last_box[3], b[1] + b[3]) - max(last_box[1], b[1]))
                     if ix * iy > 0.3 * last_box[2] * last_box[3]:
                         reseg[t] = max(reseg[t], np.nan_to_num(tracks[j]["c_trk"][t]))
-        trans = detect_transitions(present_native, fps, tr["box"], occ, reseg, M["edge_frac"],
-                                   M["persistent_check_s"], M["min_gap_frames"], revealed=revealed)
+        if v1b:                                  # prereg §17: per-candidate check status, minimum run and window
+            ck = {(kind, int(t)) for (oid, kind, t) in recheck if oid == tr["obj_id"]}
+            mr = int(round(float(M.get("existence_min_run_s", 0.5)) * fps))
+            mo = int(round(float(M.get("existence_min_obs_s", 0.5)) * fps))
+            trans = detect_transitions(present_native, fps, tr["box"], occ, reseg, M["edge_frac"],
+                                       M["persistent_check_s"], M["min_gap_frames"], revealed=revealed,
+                                       checked_keys=ck, min_run=mr, min_obs=mo)
+        else:
+            trans = detect_transitions(present_native, fps, tr["box"], occ, reseg, M["edge_frac"],
+                                       M["persistent_check_s"], M["min_gap_frames"], revealed=revealed)
+        for d_ in trans:
+            exist_reasons[f"{d_.kind}:{d_.reason}"] = exist_reasons.get(f"{d_.kind}:{d_.reason}", 0) + 1
         runs = present_runs(present_native)
         flicker += sum(1 for k2 in range(1, len(runs)) if runs[k2][0] - runs[k2 - 1][1] < M["min_gap_frames"])
         disc = [Disc(d.kind, d.t_index / fps,
@@ -692,7 +704,7 @@ def measure(row, P: dict, cfg) -> dict:
     rd = np.array(rigid_diag) if rigid_diag else np.zeros((0, 2))
     stats = dict(track_success=float(np.mean([s > 0.5 for s in track_ok])) if track_ok else 0.0,
                  occlusion_ratio=float(np.mean(occl_ratio)) if occl_ratio else 0.0,
-                 flicker_segments=float(flicker),
+                 flicker_segments=float(flicker), exist_reasons=exist_reasons,
                  unknown_ratio=float(unknown_cnt / max(present_cnt, 1)) if objs else 1.0,
                  bg_fail_ratio=float(1 - bg_ok.mean()) if len(bg_ok) else 1.0,
                  rigid_reject_ratio=float(np.nanmean(rd[:, 0])) if len(rd) else np.nan,

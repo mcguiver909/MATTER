@@ -197,7 +197,7 @@ def main():
         g = fus[(fus.model == m) & (fus.split == a.split)]
         if len(g):
             scores[m] = [gs.set_index("video_id").reindex(ids).score.to_numpy(float) for _, gs in g.groupby("seed")]
-    for m in RULES_MAIN + [x for x in rules.model.unique() if x.endswith("-cnhn")]:
+    for m in RULES_MAIN + [x for x in rules.model.unique() if x.endswith("-cnhn") or x == "R-exist"]:
         g = rules[rules.model == m].set_index("video_id")
         if len(g):
             raw[m] = g.reindex(ids).score.to_numpy(float)

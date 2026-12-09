@@ -22,6 +22,9 @@ VARIANTS = {
     "R-mat-obs": dict(proxy=None, pooled_material=True, use_relations=False, use_v6=False, material_semantics=False),
     "R-mat":     dict(proxy=None, pooled_material=False, use_relations=False, use_v6=False, material_semantics=True),
     "R-full":    dict(proxy=None, pooled_material=False, use_relations=True, use_v6=True, material_semantics=True),
+    # prereg §17 (12/09): R-full keeping only its existence events V1 / V2 (val: the only rules with trusted events)
+    "R-exist":   dict(proxy=None, pooled_material=False, use_relations=True, use_v6=True, material_semantics=True,
+                      exist_only=True),
     # M4 item ablations (plan §5.3): remove one factor from R-full at a time
     "abl-nomat":     dict(proxy=None, pooled_material=True, use_relations=True, use_v6=True, material_semantics=False),
     "abl-noI":       dict(proxy=None, pooled_material=False, use_relations=True, use_v6=False, material_semantics=True,
@@ -32,7 +35,7 @@ VARIANTS = {
 }
 # calibration family used by each variant (scripts/06_calibrate.py); R-agn's α is chosen on validation
 FAMILY = {"R-agn": "agn", "R-agn-strict": "agn_strict", "R-agn-loose": "agn_loose", "R-mat-obs": "pooled",
-          "R-mat": "mat", "R-full": "mat", "abl-nomat": "pooled", "abl-noI": "mat", "abl-noV6": "mat",
+          "R-mat": "mat", "R-full": "mat", "R-exist": "mat", "abl-nomat": "pooled", "abl-noI": "mat", "abl-noV6": "mat",
           "abl-nocam": "mat_nocam"}
 # R-agn-strict / -loose (diagnostic, plan §5.1): same as R-agn with a fixed low / high θ
 AGN_FIXED_ALPHA = {"agn_strict": 0.10, "agn_loose": 0.001}
@@ -55,6 +58,8 @@ def run_objects(objs, th, cfg, name: str, tau_c: float | None = None):
         e, c = detect(s, th, cfg, use_relations=v["use_relations"], use_v6=v["use_v6"],
                       proxy=v["proxy"], material_semantics=v["material_semantics"],
                       role_free=v.get("role_free", False), q_variant=v.get("q_variant"))
+        if v.get("exist_only"):
+            e = [x for x in e if x.source == "discrete" and x.pattern in ("V1", "V2")]
         evs += e
         conf.append(c)
         chk |= checkable(s, th, cfg, v["use_relations"], v["use_v6"], v["proxy"], v["material_semantics"])

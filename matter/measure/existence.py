@@ -63,13 +63,26 @@ def _near_edge(box, edge_frac):
     return x < edge_frac or y < edge_frac or x + w > 1 - edge_frac or y + h > 1 - edge_frac
 
 
+def _checked(keys, kind: str, t: int) -> bool:
+    return any((kind, t + d) in keys for d in (-1, 0, 1))
+
+
 def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occluded: np.ndarray,
                        reseg_score: np.ndarray, edge_frac: float = 0.05, persistent_s: float = 1.0,
                        min_gap_frames: int = 3, reseg_thresh: float = 0.5,
-                       revealed: np.ndarray | None = None) -> list[Transition]:
+                       revealed: np.ndarray | None = None, checked_keys: set | None = None,
+                       min_run: int = 0, min_obs: int = 0) -> list[Transition]:
     """present[t]: mask present; box[t]: normalised xywh; occluded[t]: last location covered by another mask;
     reseg_score[t]: best score of a same-name mask re-segmented at the last location (0 if none);
-    revealed[t]: the mask first seen at t was covered by another object just before (occlusion released)."""
+    revealed[t]: the mask first seen at t was covered by another object just before (occlusion released).
+
+    v1b (12/09, prereg §17; off when checked_keys is None and min_run = min_obs = 0):
+      - checked_keys: {(kind, frame)} with a crop re-segmentation; a candidate without one is not verified
+        ("unchecked") instead of reading the missing score as 0 = "nothing found" (c_meas = 1)
+      - min_run: the object must be visible for at least min_run frames before vanishing / after appearing
+        ("short_run"), so a single flickering mask cannot make an event
+      - min_obs: the check window (after a persistent vanish, before an appearance) must cover at least min_obs
+        frames inside the video ("truncated"); transient gaps keep their own window"""
     T = len(present)
     win = int(round(persistent_s * fps))
     out = []
@@ -90,6 +103,12 @@ def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occlude
         found = rs >= reseg_thresh
         ok = not (occ or edge or found) and hi > lo
         reason = "ok" if ok else ("occluded" if occ else "edge" if edge else "reseg_found" if found else "short")
+        if ok and checked_keys is not None and not _checked(checked_keys, "vanish", e):
+            ok, reason = False, "unchecked"
+        if ok and min_run and e - s < min_run:
+            ok, reason = False, "short_run"
+        if ok and min_obs and not transient and hi - lo < min_obs:
+            ok, reason = False, "truncated"
         out.append(Transition("vanish", e - 1, nxt if transient else None, transient, ok, 1.0 - max(rs, 0.0), reason))
     # appearances (including reappearance after a transient gap)
     for k, (s, e) in enumerate(runs):
@@ -107,8 +126,14 @@ def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occlude
         found = rs >= reseg_thresh
         ok = not (occ or edge or found) and hi > lo
         reason = "ok" if ok else ("occluded" if occ else "edge" if edge else "reseg_found" if found else "short")
-        out.append(Transition("appear", s, None, prev_end is not None and (s - prev_end) < win, ok,
-                              1.0 - max(rs, 0.0), reason))
+        back = prev_end is not None and (s - prev_end) < win          # reappearance after a transient gap
+        if ok and checked_keys is not None and not _checked(checked_keys, "appear", s):
+            ok, reason = False, "unchecked"
+        if ok and min_run and e - s < min_run:
+            ok, reason = False, "short_run"
+        if ok and min_obs and not back and hi - lo < min_obs:
+            ok, reason = False, "truncated"
+        out.append(Transition("appear", s, None, back, ok, 1.0 - max(rs, 0.0), reason))
     return sorted(out, key=lambda x: x.t_index)
 
 

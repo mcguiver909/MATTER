@@ -57,6 +57,9 @@ measure:
   edge_frac: 0.05                             # "leaving the frame" band
   persistent_check_s: 1.0                     # persistent vanishing check window
   min_gap_frames: 3                           # transient vanishing minimum gap (report measured value)
+  existence_check: v1                         # v1b (12/09, prereg §17): per-candidate crop check required, plus
+  existence_min_run_s: 0.5                    #   the object visible >= 0.5 s before vanishing / after appearing (= W_s)
+  existence_min_obs_s: 0.5                    #   and a check window >= 0.5 s inside the video
   tilt_max_deg: 15                            # liquid level valid only below this container tilt
   ransac_iters: 500
   ransac_inlier_px: 0.02                      # in normalised 3D units after scale fix
