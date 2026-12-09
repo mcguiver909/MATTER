@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from matter.engine.core import Event
 from matter.engine.series import Disc
-from matter.eval.rave import (rave_mask, parse_times, norm_noun, statement_nouns, gt_from_statements,
+from matter.eval.rave import (pattern_list, rave_mask, parse_times, norm_noun, statement_nouns, gt_from_statements,
                               gt_from_events_csv, top_event, has_violation, unverified_track_time, time_hits, abs_err,
                               matched_gt, object_match, load_synonyms, chance_hits, scene_boot_mean_diff, threshold_at,
                               recall_at_fpr, matched_detection, windows, sw_predict)
@@ -55,6 +55,7 @@ def test_ground_truth_from_statements_and_csv():
                           llm_material=["rigid", "rigid", "liquid", "rigid", "rigid"],
                           llm_patterns=[["V1"], ["V2", "V4"], ["V2"], ["V1"], ["V4"]],
                           llm_object=["cup", "block", "water", "cup", "box"]))
+    S.at[1, "llm_patterns"] = np.array(["V2", "V4"])          # stored as a numpy array in some pickles
     G = gt_from_statements(S, ["a", "b", "c", "d"])
     assert set(G) == {"a"} and len(G["a"]) == 2
     assert G["a"][0][:3] == (1.0, 1.0, frozenset({"V1"})) and "cup" in G["a"][0][3]
@@ -144,3 +145,8 @@ def test_windows_and_sw_predict():
     assert np.isnan(sw_predict(np.array([]), np.array([]), np.array([]), "max"))
     with pytest.raises(ValueError):
         sw_predict(t0, t1, s, "mean")
+
+
+def test_pattern_list():
+    assert pattern_list(None) == [] and pattern_list(float("nan")) == []
+    assert pattern_list(np.array(["V1", "V2"])) == ["V1", "V2"] and pattern_list("V1|V4") == ["V1", "V4"]

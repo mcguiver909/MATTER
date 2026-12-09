@@ -10,7 +10,8 @@ RAVE = processed P videos whose LLM labels say rigid and V1 / V2; negatives CN /
 Final rule: R-exist on v1b (adopted regardless of its score, prereg §19), unless --final-rule is given.
 Ground truth: every time and interval in the LLM 'yes' / rigid / V1-V2 expert sentences of the video
 (work/statements_llm.pkl; without it, 17's gt_events_<split>.csv). Hit = within tol of any of them.
-A. AUROC (E1' vs CN, E2' vs HN, E3' vs HN+CN) with source-scene bootstrap CIs; detection rate of M0 / M4 at the rule's
+A. AUROC (E1' vs CN, E2' vs HN, E3' vs HN+CN) with source-scene bootstrap CIs (M0 / M4 / M4-late from the final rule's
+   run, so M4 uses the same existence check); detection rate of M0 / M4 at the rule's
    false-alarm rate, with thresholds set on val negatives and reused unchanged on test.
 B. One time per RAVE video: the rule's top trusted V1/V2 event (largest Z); M0 sliding window (45; length and rule
    chosen on val -> results/m0_sw_rule.json); the earliest unverified track end / start (no MATTER checks); a
@@ -113,7 +114,7 @@ def caption_ceiling(V: pd.DataFrame, S, ids) -> pd.DataFrame:
     S = S[S.video_id.isin(set(ids)) & (S.llm_conservation == "yes") & (S.llm_material == "rigid")]
     rows = []
     for r in S.itertuples():
-        pats = [p for p in (r.llm_patterns or []) if p in RV.EXIST]
+        pats = [p for p in RV.pattern_list(r.llm_patterns) if p in RV.EXIST]
         if not pats:
             continue
         nouns = RV.statement_nouns(r.statement, getattr(r, "llm_object", None))
@@ -163,8 +164,10 @@ def main():
     Vall = videos(cfg)
     V = Vall[Vall.subset.isin(EVAL_SUBSETS) & (Vall.split == a.split)].reset_index(drop=True)
     ft = f"_{a.fusion_tag}" if a.fusion_tag else ""
-    ff = R / f"fusion_scores_e3{ft}.pkl"
-    fus = pd.read_pickle(ff if ff.exists() else R / "fusion_scores_e3.pkl")
+    FR = rwork / "results"                       # M0 / M4 from the same run as the final rule (M4 on its features)
+    ff = FR / f"fusion_scores_e3{ft}.pkl"
+    fus = pd.read_pickle(ff if ff.exists() else FR / "fusion_scores_e3.pkl")
+    print(f"learned scores: {ff if ff.exists() else FR / 'fusion_scores_e3.pkl'}")
     fus = fus[fus.split == a.split]
     raw = {}
     for m in FUSION:

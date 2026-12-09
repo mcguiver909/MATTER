@@ -77,13 +77,22 @@ def statement_nouns(stmt: str, llm_object=None) -> frozenset:
     return frozenset(x for x in out if x)
 
 
+def pattern_list(x) -> list:
+    """llm_patterns as stored (list, tuple, numpy array, None or NaN) -> list of str."""
+    if x is None or (isinstance(x, float) and np.isnan(x)):
+        return []
+    if isinstance(x, str):
+        return [p for p in x.split("|") if p]
+    return [str(p) for p in list(x)]
+
+
 def gt_from_statements(S: pd.DataFrame, ids) -> dict:
     """video_id -> [(t0, t1, patterns, nouns)] from LLM 'yes', rigid, V1/V2 sentences of the given videos."""
     ids = set(ids)
     S = S[S.video_id.isin(ids) & (S.llm_conservation == "yes") & (S.llm_material == "rigid")]
     out = {}
     for r in S.itertuples():
-        pats = frozenset(p for p in (r.llm_patterns or []) if p in EXIST)
+        pats = frozenset(p for p in pattern_list(r.llm_patterns) if p in EXIST)
         if not pats:
             continue
         nouns = statement_nouns(r.statement, getattr(r, "llm_object", None))
