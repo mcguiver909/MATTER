@@ -93,6 +93,12 @@ def test_chain_after_measurement(tmp_path):
     assert {"ladder", "condition", "pattern_loo", "pattern_only", "flags"} <= set(E.view)
     loo = E[(E.view == "pattern_loo") & (E.task == "E3 P vs HN+CN") & (E.model == "R-full -V1")]
     assert len(loo) == 1 and loo.delta_lo.iloc[0] <= loo.delta.iloc[0] <= loo.delta_hi.iloc[0]
+    out = run("35_viz.py", "--per-group", "2")                          # A/B figures and P cards (no raw here)
+    viz = tmp_path / "results" / "viz"
+    assert (viz / "score_shift_val.png").exists() and (viz / "closeness_val.png").exists()
+    Vz = pd.read_csv(viz / "viz_videos_val.csv")
+    assert {"r_M0", "r_M4", "d_rank", "verdict", "rho_trusted"} <= set(Vz.columns)
+    assert len(list((viz / "cards").glob("P_*.png"))) >= 4
     run("31_scale_stats.py", "--level-marks", str(tmp_path / "none.csv"))
     run("26_registered_analyses.py", "--freeze", "test", "--fusion-tag", "cf")
     gtf = str(tmp_path / "results" / "gt_events_test.csv")
