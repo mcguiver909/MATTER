@@ -253,6 +253,10 @@ def measure(row, P: dict, cfg) -> dict:
     # F6: collective / vague prompts (collection, pair, item ...) are not audited as single objects
     generic_excluded = sorted({tr["prompt"] for tr in tracks if tr["prompt"] in GENERIC})
     audited = [k for k, tr in enumerate(tracks) if tr["prompt"] not in TOOL_PROMPTS and tr["prompt"] not in GENERIC]
+    geo_on = str(M.get("existence_check", "v1")) == "v2geo"
+    if geo_on:                                   # v2geo (prereg §20): caption words that are not objects
+        from .measure.geo_check import NONOBJECT
+        audited = [k for k in audited if tracks[k]["prompt"] not in NONOBJECT]
     by_prompt: dict = {}
     for k, tr in enumerate(tracks):
         by_prompt.setdefault(tr["prompt"], []).append(k)
@@ -347,7 +351,7 @@ def measure(row, P: dict, cfg) -> dict:
                 lo, hi = (t, min(T, t + int(M["persistent_check_s"] * fps))) if kind == "vanish" else \
                     (max(0, t - int(M["persistent_check_s"] * fps)), t)
                 reseg[lo:hi] = np.maximum(reseg[lo:hi], sc)
-        v1b = str(M.get("existence_check", "v1")) == "v1b"
+        v1b = str(M.get("existence_check", "v1")) in ("v1b", "v2geo")   # v2geo keeps every v1b check
         if not recheck or v1b:                   # v1b: the same-name check runs for every object, not only without crops
             last_box = None
             for t in range(T):
@@ -374,6 +378,18 @@ def measure(row, P: dict, cfg) -> dict:
         else:
             trans = detect_transitions(present_native, fps, tr["box"], occ, reseg, M["edge_frac"],
                                        M["persistent_check_s"], M["min_gap_frames"], revealed=revealed)
+        if geo_on and len(S_idx):                # v2geo: MoGe depth + RAFT flow around each verified candidate
+            from .measure.geo_check import geo_check
+
+            def _own(tn, k=k):
+                m = mask_at(k, tn)
+                return m if m is not None and m.any() else None
+
+            def _others(i, k=k):
+                m = mask_at(k, S_idx[i])
+                return union[i] & ~m if m is not None else union[i]
+            trans, _ = geo_check(trans, fps, T, M["persistent_check_s"], _own, S_idx, P["points"], P["valid"],
+                                 P["flows"], _others, G, M)
         for d_ in trans:
             exist_reasons[f"{d_.kind}:{d_.reason}"] = exist_reasons.get(f"{d_.kind}:{d_.reason}", 0) + 1
         runs = present_runs(present_native)

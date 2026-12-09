@@ -142,6 +142,7 @@ def main():
     p.add_argument("--human", default=None)
     p.add_argument("--key", default=None)
     p.add_argument("--n-perm", type=int, default=1000)
+    p.add_argument("--tag", default="", help="suffix for every output file, e.g. v2geo (prereg §20); empty = v1b files")
     a, cfg = setup(p)
     v1, v1b = Path(a.v1), Path(a.v1b)
     if a.sheet:
@@ -153,7 +154,8 @@ def main():
     n_boot = int(cfg.get("eval", {}).get("bootstrap", 2000))
     rname, rwork, rlabel = final_rule(v1, v1b, a.final_rule)
     R = v1 / "results"
-    thr_f = R / "rave_thresholds.json"
+    tg = f"_{a.tag}" if a.tag else ""
+    thr_f = R / f"rave_thresholds{tg}.json"
     if a.split == "test":
         if not (any(R.glob("frozen_*")) and any((rwork / "results").glob("frozen_*"))):
             raise SystemExit("test is read after the freezes only (prereg §19)")
@@ -204,7 +206,7 @@ def main():
         rows_c.append(dict(split=sp, videos=len(g), scenes=g.scene.nunique(), with_time=int(g.video_id.isin(set(gts)).sum()),
                            **({f"model: {k}": int(n) for k, n in g.model.value_counts().items()} if "model" in g else {})))
     Cn = pd.DataFrame(rows_c)
-    Cn.to_csv(R / f"rave_counts_{a.split}.csv", index=False)
+    Cn.to_csv(R / f"rave_counts_{a.split}{tg}.csv", index=False)
     print(f"{a.split}: {len(V)} videos with every score; RAVE {int(rave.sum())} in {len(set(scenes[rave]))} scenes, "
           f"{len(gts)} with an expert time [{gt_src}]; final rule {rlabel} (tau_C {tau})")
     print(Cn.to_string(index=False))
@@ -239,7 +241,7 @@ def main():
                              n_pos=int(y.sum()), n_neg=int(len(y) - y.sum()), value=r["recall"], fpr=r["fpr"],
                              minus_rule=r.get("minus_rule"), d_lo=r.get("lo"), d_hi=r.get("hi")))
     A = pd.DataFrame(rows)
-    A.to_csv(R / f"rave_detection_{a.split}.csv", index=False)
+    A.to_csv(R / f"rave_detection_{a.split}{tg}.csv", index=False)
 
     # ------------------------------------------------------------- B. one time per video
     vid_idx = {v: i for i, v in enumerate(V.video_id)}
@@ -322,7 +324,7 @@ def main():
         for lab, v in (("+type", typ), ("+object (exact)", obj), ("+object (synonyms)", osy)):
             trow.append(dict(method=f"{rlabel} {lab}", tol=tol, n=len(tv), hit=float(np.mean(v)) if v else np.nan))
     T = pd.DataFrame(trow)
-    T.to_csv(R / f"rave_time_{a.split}.csv", index=False)
+    T.to_csv(R / f"rave_time_{a.split}{tg}.csv", index=False)
 
     drow, crow = [], []
     err = {k: RV.abs_err(p_, G) for k, p_ in preds.items()}
@@ -350,18 +352,18 @@ def main():
                 drow.append(dict(a=rlabel, b=k, tol=tol, on="videos both flag", n=int(both.sum()), diff=est, lo=lo, hi=hi,
                                  reading="rule better" if lo > 0 else ("baseline better" if hi < 0 else "not shown")))
     CND, D = pd.DataFrame(crow), pd.DataFrame(drow)
-    CND.to_csv(R / f"rave_time_conditional_{a.split}.csv", index=False)
-    D.to_csv(R / f"rave_time_diff_{a.split}.csv", index=False)
+    CND.to_csv(R / f"rave_time_conditional_{a.split}{tg}.csv", index=False)
+    D.to_csv(R / f"rave_time_diff_{a.split}{tg}.csv", index=False)
     CC = caption_ceiling(V, S, V.video_id[rave])
     if len(CC):
-        CC.to_csv(R / f"rave_caption_ceiling_{a.split}.csv", index=False)
+        CC.to_csv(R / f"rave_caption_ceiling_{a.split}{tg}.csv", index=False)
     pd.DataFrame(dict(video_id=tv, scene=sc_t,
                       gt=[";".join(f"{x[0]:g}" if x[0] == x[1] else f"{x[0]:g}-{x[1]:g}" for x in g) for g in G],
                       **{f"pred: {k}": p_ for k, p_ in preds.items()},
                       **{f"flag: {k}": f for k, f in flagged.items()},
                       rule_pattern=[e.pattern if e else "" for e in top],
                       rule_object=[e.obj.split("#")[0] if e else "" for e in top])).to_csv(
-        R / f"rave_time_videos_{a.split}.csv", index=False)
+        R / f"rave_time_videos_{a.split}{tg}.csv", index=False)
 
     pd.set_option("display.width", 220)
     print("\nA. detection")
