@@ -24,6 +24,7 @@ class Disc:
     transient: bool
     c_meas: float
     explained: bool = False
+    reason: str = ""          # 12/11: verification outcome ("ok" or the hold reason, incl. "|geo:..." tags)
 
 
 @dataclass

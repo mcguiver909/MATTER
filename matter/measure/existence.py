@@ -71,7 +71,7 @@ def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occlude
                        reseg_score: np.ndarray, edge_frac: float = 0.05, persistent_s: float = 1.0,
                        min_gap_frames: int = 3, reseg_thresh: float = 0.5,
                        revealed: np.ndarray | None = None, checked_keys: set | None = None,
-                       min_run: int = 0, min_obs: int = 0) -> list[Transition]:
+                       min_run: int = 0, min_obs: int = 0, edge_fn=None) -> list[Transition]:
     """present[t]: mask present; box[t]: normalised xywh; occluded[t]: last location covered by another mask;
     reseg_score[t]: best score of a same-name mask re-segmented at the last location (0 if none);
     revealed[t]: the mask first seen at t was covered by another object just before (occlusion released).
@@ -82,7 +82,9 @@ def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occlude
       - min_run: the object must be visible for at least min_run frames before vanishing / after appearing
         ("short_run"), so a single flickering mask cannot make an event
       - min_obs: the check window (after a persistent vanish, before an appearance) must cover at least min_obs
-        frames inside the video ("truncated"); transient gaps keep their own window"""
+        frames inside the video ("truncated"); transient gaps keep their own window
+    v2geo (12/11): edge_fn(kind, frame) -> True / False / None replaces the 2D edge rule when it returns a bool
+      (RAFT: the object's own flow carries it out of / into the frame); None keeps the 2D rule."""
     T = len(present)
     win = int(round(persistent_s * fps))
     out = []
@@ -99,6 +101,10 @@ def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occlude
         last_box = box[e - 1]
         occ = bool(occluded[lo:hi].any())
         edge = _leaving(box, e, edge_frac)
+        if edge_fn is not None and edge:
+            ef = edge_fn("vanish", e - 1)
+            if ef is not None:
+                edge = bool(ef)
         rs = float(np.nanmax(reseg_score[lo:hi])) if hi > lo else 0.0
         found = rs >= reseg_thresh
         ok = not (occ or edge or found) and hi > lo
@@ -122,6 +128,10 @@ def detect_transitions(present: np.ndarray, fps: float, box: np.ndarray, occlude
             lo = max(lo, prev_end)
         occ = bool(occluded[lo:hi].any()) or (revealed is not None and bool(revealed[s]))
         edge = _near_edge(box[s], edge_frac)
+        if edge_fn is not None and edge:
+            ef = edge_fn("appear", s)
+            if ef is not None:
+                edge = bool(ef)
         rs = float(np.nanmax(reseg_score[lo:hi])) if hi > lo else 0.0
         found = rs >= reseg_thresh
         ok = not (occ or edge or found) and hi > lo

@@ -75,3 +75,31 @@ def test_fusion_saves_curves_and_heads_and_probe_runs(tmp_path):
                         "--b", str(tmp_path)], capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr[-2000:]
     assert "per-video change in #verified" in r.stdout and "lost 0" in r.stdout
+
+
+def test_miss_review_csv(tmp_path):
+    from test_chain_smoke import _build, _rave_inputs
+    rows, _ = _build(tmp_path)
+    S = ["--set", f"paths.work={tmp_path}", "engine.min_scenes_theta=10", "engine.min_windows_theta=50",
+         "engine.min_scenes_other=5"]
+
+    def run(script, *args):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / script), *S, *args], capture_output=True,
+                           text=True, cwd=ROOT)
+        assert r.returncode == 0, f"{script}\n{r.stdout[-2000:]}\n{r.stderr[-3000:]}"
+        return r.stdout
+
+    run("06_calibrate.py")
+    run("07_run_rules.py")
+    _rave_inputs(tmp_path, rows, "val")
+    St = pd.read_pickle(tmp_path / "statements_llm.pkl")
+    key = pd.DataFrame(dict(id=range(1, len(St) + 1), statement=St.statement, video_id=St.video_id))
+    key.to_csv(tmp_path / "key.csv", index=False)
+    nos = ",".join(str(i) for i in key.id[:40])
+    out = run("52_miss_review_csv.py", "--key", str(tmp_path / "key.csv"), "--audit-nos", nos, "--n", "20",
+              "--out", str(tmp_path / "miss.csv"))
+    assert "funnel (RAVE train+val" in out
+    D = pd.read_csv(tmp_path / "miss.csv")
+    assert list(D.columns)[:3] == ["row_id", "video_id", "video_file"]
+    assert set(D.split) <= {"train", "val"} and (D.group == "both").sum() == 10
+    assert (tmp_path / "miss_noexpert.csv").exists()

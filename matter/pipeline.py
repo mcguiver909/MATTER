@@ -330,7 +330,15 @@ def measure(row, P: dict, cfg) -> dict:
         oname = f"{tr['prompt']}#{tr['obj_id']}"
         present_native = tr["area"] > 0
         others = [tracks[j]["masks"] for j in range(len(tracks)) if j != k]
-        occ = occlusion_flags(tr["masks"], others, T)
+        if geo_on and len(S_idx):                # v2geo (12/11): an overlap is an occlusion only if in front and moving
+            from .measure.geo_check import occlusion_flags_3d
+            occ, occ_tag = occlusion_flags_3d(tr["masks"], others, T, S_idx, P["points"], P["valid"], P["flows"],
+                                              G, _resize, M)
+            for tg in occ_tag:
+                if tg:
+                    exist_reasons[f"occ3d:{tg}"] = exist_reasons.get(f"occ3d:{tg}", 0) + 1
+        else:
+            occ = occlusion_flags(tr["masks"], others, T)
         occ_by[k] = occ
         occl_ratio.append(float(occ[~present_native].mean()) if (~present_native).any() else 0.0)
         # occlusion release: the first mask of a run overlapped another object's mask just before
@@ -372,9 +380,21 @@ def measure(row, P: dict, cfg) -> dict:
             ck = {(kind, int(t)) for (oid, kind, t) in recheck if oid == tr["obj_id"]}
             mr = int(round(float(M.get("existence_min_run_s", 0.5)) * fps))
             mo = int(round(float(M.get("existence_min_obs_s", 0.5)) * fps))
+            edge_fn = None
+            if geo_on and len(S_idx):            # v2geo (12/11): the 2D edge band only holds if the flow leaves the frame
+                from .measure.geo_check import leaving_by_flow
+
+                def edge_fn(kind, t_, k=k):
+                    m_ = tracks[k]["masks"].get(int(t_))
+                    r_ = leaving_by_flow(None, m_, int(t_), S_idx, P["flows"], G, _resize, fps,
+                                         M["persistent_check_s"], M)
+                    if r_ is not None:
+                        key = f"edge3d:{'leaving' if r_ else 'staying'}"
+                        exist_reasons[key] = exist_reasons.get(key, 0) + 1
+                    return r_
             trans = detect_transitions(present_native, fps, tr["box"], occ, reseg, M["edge_frac"],
                                        M["persistent_check_s"], M["min_gap_frames"], revealed=revealed,
-                                       checked_keys=ck, min_run=mr, min_obs=mo)
+                                       checked_keys=ck, min_run=mr, min_obs=mo, edge_fn=edge_fn)
         else:
             trans = detect_transitions(present_native, fps, tr["box"], occ, reseg, M["edge_frac"],
                                        M["persistent_check_s"], M["min_gap_frames"], revealed=revealed)
@@ -396,7 +416,7 @@ def measure(row, P: dict, cfg) -> dict:
         flicker += sum(1 for k2 in range(1, len(runs)) if runs[k2][0] - runs[k2 - 1][1] < M["min_gap_frames"])
         disc = [Disc(d.kind, d.t_index / fps,
                      (d.gap_end / fps) if d.transient and d.gap_end else d.t_index / fps + M["persistent_check_s"],
-                     d.verified, d.transient, d.c_meas) for d in trans]
+                     d.verified, d.transient, d.c_meas, reason=d.reason) for d in trans]
 
         area = np.array([tr["area"][t] for t in S_idx], np.float32)
         present = area > 0
