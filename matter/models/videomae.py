@@ -114,14 +114,20 @@ def finetune(train_paths, train_y, val_paths, val_y, cfg: dict, out_dir: str):
     pos = float(np.mean(train_y))
     pw = torch.tensor((1 - pos) / max(pos, 1e-6), device=dev)
     best = -1
+    import os
+    os.makedirs(os.path.dirname(os.path.abspath(out_dir)) or ".", exist_ok=True)
+    curve_f = open(f"{out_dir}_curve.csv", "w")                  # per-epoch train/val loss (12/11)
+    curve_f.write("epoch,train_loss,val_loss,val_auroc\n")
     for ep in range(c["epochs"]):
         model.train()
         opt.zero_grad()
+        tl = []
         for it, (x, y) in enumerate(tr):
             x, y = x.to(dev), y.to(dev)
             with torch.autocast("cuda", enabled=c["fp16"]):
                 logit = model(pixel_values=x).logits.squeeze(-1)
                 loss = torch.nn.functional.binary_cross_entropy_with_logits(logit.float(), y, pos_weight=pw) / accum
+            tl.append(float(loss) * accum)
             scaler.scale(loss).backward()
             if (it + 1) % accum == 0 or it + 1 == len(tr):
                 scaler.step(opt)
@@ -135,11 +141,16 @@ def finetune(train_paths, train_y, val_paths, val_y, cfg: dict, out_dir: str):
                 ls.append(model(pixel_values=x.to(dev)).logits.squeeze(-1).float().cpu().numpy())
                 ys.append(y.numpy())
         auc = roc_auc_score(np.concatenate(ys), np.concatenate(ls))
-        print(f"epoch {ep}: val AUROC {auc:.4f}", flush=True)
+        vl = float(torch.nn.functional.binary_cross_entropy_with_logits(
+            torch.tensor(np.concatenate(ls)), torch.tensor(np.concatenate(ys), dtype=torch.float32), pos_weight=pw.cpu()))
+        print(f"epoch {ep}: train loss {np.mean(tl):.4f}  val loss {vl:.4f}  val AUROC {auc:.4f}", flush=True)
+        curve_f.write(f"{ep},{np.mean(tl):.5f},{vl:.5f},{auc:.5f}\n")
+        curve_f.flush()
         if auc > best:
             best = auc
             model.save_pretrained(out_dir)
             proc.save_pretrained(out_dir)
+    curve_f.close()
     return best
 
 
