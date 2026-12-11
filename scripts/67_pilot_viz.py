@@ -88,7 +88,8 @@ def card(cfg, row, P, frames, model, out_dir, gif=False):
     ax.axis("off")
     ax = fig.add_subplot(gs[1, 4]); ax.axis("off")
     rec = evidence_record(row)
-    ax.text(0, 1, "DINO similarity: N/A (not cached)\n\nevidence record:\n" + json.dumps(rec, indent=1)[:900], va="top", fontsize=7, family="monospace")
+    dino_txt = "DINO: " + json.dumps({k: round(float(row[k]), 3) for k in row.index if str(k).startswith("dino_")}) if any(str(k).startswith("dino_") for k in row.index) else "DINO similarity: N/A (run 69)"
+    ax.text(0, 1, dino_txt + "\n\nevidence record:\n" + json.dumps(rec, indent=1)[:900], va="top", fontsize=7, family="monospace")
     # context vector heatmap by group
     ax = fig.add_subplot(gs[2, 0:3])
     vals = np.array([row[f] for f in FEATURES], float)
@@ -142,6 +143,9 @@ def main():
         df = pd.read_pickle(pd_ / f"candidates_{a.split}.pkl")
         oof = pd.read_pickle(pd_ / "results" / "oof_scores.pkl")
         df = df.merge(oof["index"].assign(score=oof["oof"][a.model]), on=["video_id", "track", "kind", "t"])
+        dino_f = pd_ / f"candidates_{a.split}_dino.pkl"
+        if dino_f.exists():
+            df = df.merge(pd.read_pickle(dino_f), on=["video_id", "track", "kind", "t"], how="left")
         viol = df[df.label == "violation"].sort_values("score")
         cn = df[(df.subset == "CN") & (df.label == "normal")].sort_values("score")
         sel = pd.concat([viol.tail(a.top // 3).assign(case="violation_high"), viol.head(a.top // 3).assign(case="violation_missed"),

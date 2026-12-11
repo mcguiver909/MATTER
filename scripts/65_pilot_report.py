@@ -120,6 +120,15 @@ def main():
     af = rd / "ablation.csv"
     if af.exists():
         A = pd.read_csv(af)
+        S_ = A[A.ablation.str.startswith("set_")]
+        if len(S_):
+            cols = ["auroc_viol_vs_cn", "ap_viol_vs_cn", "recall_viol_at_tau", "fp_rate_occlusion_return", "fp_rate_tracker_miss", "joint_ap"]
+            L += ["## 7b. Foundation-model feature sets (same candidates / folds / head): base35, +RAFT, +DINO, +both",
+                  "(sets with 'dino' appear only if 69 produced candidates_<split>_dino.pkl; otherwise NOT RUN)",
+                  "| head | set | " + " | ".join(cols) + " |", "|---|---|" + "---|" * len(cols)]
+            for (m, ab), d in S_.groupby(["model", "ablation"]):
+                L.append(f"| {m} | {ab[4:]} | " + " | ".join(fmt(d[c].mean()) if c in d else "n/a" for c in cols) + " |")
+            L.append("")
         cols = ["auroc_viol_vs_cn", "recall_viol_at_tau", "fp_rate_occlusion_return", "fp_rate_tracker_miss", "joint_ap"]
         L += ["## 8. Context ablations (fold-val mean)", "| model | ablation | " + " | ".join(cols) + " |", "|---|---|" + "---|" * len(cols)]
         for (m, ab), d in A.groupby(["model", "ablation"]):

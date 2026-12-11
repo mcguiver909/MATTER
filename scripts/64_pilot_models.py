@@ -27,7 +27,7 @@ from matter.config import work_dir  # noqa: E402
 from matter.context import FEATURES, GROUPS, MISSING_BITS, gt_all_patterns  # noqa: E402
 from matter.pilot import (PilotModel, HISTORY, rule_v1b, auroc, ap, brier_ece, tau_fp_per_video, candidate_metrics,  # noqa: E402
                           event_metrics, scene_bootstrap, shuffle_groups, write_log, _sigmoid, SOURCE,
-                          evidence_reliability, selective_metrics)
+                          evidence_reliability, selective_metrics, FEATURE_SETS, DINO_FEATURES)
 
 # M0 rule_v1b | M1 history_only | M2 videomae_window (needs results/m0_sw_dev.csv from 45 --all) | M3 supervised / mlp
 # on the context vector | M4 supervised_plus_vm (context + VideoMAE window logit). Density models kept as comparison.
@@ -131,6 +131,18 @@ def main():
     else:
         print("no results/m0_sw_<split>.csv: M2 (videomae_window) and M4 (supervised_plus_vm) NOT RUN (N/A)")
         models = [m for m in models if m not in ("videomae_window", "supervised_plus_vm")]
+    dino_f = pd_ / f"candidates_{a.split}_dino.pkl"
+    if dino_f.exists():
+        D = pd.read_pickle(dino_f)[["video_id", "track", "kind", "t"] + DINO_FEATURES]
+        df = df.merge(D, on=["video_id", "track", "kind", "t"], how="left")
+        df[DINO_FEATURES] = df[DINO_FEATURES].fillna({f: (1.0 if f == "dino_missing" else 0.0) for f in DINO_FEATURES})
+        print(f"DINO features attached ({int((df.dino_missing == 0).sum())}/{len(df)} candidates)")
+    else:
+        df["dino_missing"] = 1.0
+        for f in DINO_FEATURES:
+            if f not in df:
+                df[f] = 0.0
+    sets_avail = {k: v for k, v in FEATURE_SETS.items() if "dino" not in k or dino_f.exists()}
     rel = evidence_reliability(df)
     import time as _time, resource
     _t0 = _time.time()
@@ -166,6 +178,14 @@ def main():
                 rows.append(dict(fold=k, seed=seed, model=name, tau=tau, **summ, **cm, **em))
                 if seed == seeds[0]:
                     oof[name][va_m] = s_va
+                # --- 4-way feature-set comparison (same candidates / folds / head): base35, +raft, +dino, +both
+                if name in ("supervised", "mlp", "shrink_gauss") and seed == seeds[0]:
+                    for fs_name, fs in sets_avail.items():
+                        m7 = PilotModel(name, fs, seed=seed).fit(tr, tr.label.values)
+                        s7 = m7.score(va)
+                        tau7 = tau_fp_per_video(m7.score(cn_tr), cn_tr.video_id.values, 0.1)
+                        abl_rows.append(dict(fold=k, model=name, ablation=f"set_{fs_name}", **candidate_metrics(va, s7, tau7),
+                                             **event_metrics(va, s7, tau7, {v: gg for v, gg in gts.items() if v in set(va.video_id)}, None)))
                 # --- ablations on the two main learned models
                 if name in ("shrink_gauss", "supervised", "mlp") and seed == seeds[0]:
                     for src, fs in SOURCE.items():

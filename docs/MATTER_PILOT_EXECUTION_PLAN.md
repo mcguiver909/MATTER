@@ -117,3 +117,10 @@ train/val loss·AUROC/AP 기록, 모든 헤드 저장(feature order·정규화 �
 | 정량 연결 | 군 절제·출처 절제·셔플·치환 중요도·시드 간 계수 안정성 | 64 | — |
 논문 배치: Fig 1(정상 부재 vs 위반, 67 카드 2장), Fig 2(방법), Fig 5(사건 증거+기여, 67), Fig 6(절제, 64) 본문; Fig 3·4·7과 MP4는 부록·발표·GitHub.
 VideoMAE attribution(토큰 기여)은 헤드 출력에 연결된 방법(gradient×input on tokens)으로 P1; attention map을 설명으로 쓰지 않음.
+
+## 12. RAFT·DINOv2 단계적 확장 (12/12 03:15; 초기 파일럿을 지연시키지 않음)
+- **현재 벡터 = base35 + RAFT 5**(이미 포함: `flow_mag_pre`, `flow_out_pre`, `cam_flow`, `rel_flow_occ`, `flow_missing`; raw `flows` 사용). DINO는 없음.
+- **4-way 비교**(64 자동, 같은 후보·폴드·헤드): `set_base35`, `set_base+raft`, `set_base+dino`, `set_base+raft+dino` — supervised/mlp/shrink_gauss 각각. DINO 세트는 69 출력이 있을 때만 실행, 없으면 NOT RUN.
+- **69_dino_context.py (GPU, 서버)**: 후보당 ~12 크롭으로 `dino_sim_post_mean/max`(마지막 위치에 아직 같은 외관이 있는가), `dino_sim_reloc`(가까운 시각에 시작한 동명 트랙이 같은 물체인가), `dino_sim_same_noun`(살아 있는 동명 트랙과의 유사도 = 인스턴스 구분), `dino_drift_pre`(사건 전 외관 변화), `dino_missing`. `--fake`로 CPU 검증 완료. 실행: `HF_HUB_OFFLINE=1 python scripts/69_dino_context.py $S paths.work=./work_v1b --split dev` → 이후 64 재실행.
+- RAFT 확장(P1): 흐름 기반 예상 이동 위치·손-물체 co-motion(현재는 SAM 박스 운동). 코드·캐시 삭제 없음.
+- 시각화: 67이 69 출력이 있으면 DINO 특징을 카드에 표시; 패치 유사도 지도는 69 `--simmaps`(P1).
