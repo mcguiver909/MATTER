@@ -5,14 +5,13 @@
 
 Writes <work>/results/statement_stats.md. Test split excluded. Safe to share (numbers only).
 """
-import argparse
 import re
 from pathlib import Path
 
 import pandas as pd
 
-from matter.data.labels import PATTERNS, OBJECT_IN_HAND, BODY
-from _common import setup, videos
+from _common import parser, setup, videos  # noqa: E402  (puts repo root on sys.path)
+from matter.data.labels import PATTERNS, OBJECT_IN_HAND, BODY  # noqa: E402
 
 TRANSFORM = re.compile(
     r"\b(turn(s|ed|ing)? into|becom(e|es|ing)? (a|an|the) \w+|chang(e|es|ed|ing) (into|to a|to an)|morph\w*|"
@@ -23,7 +22,7 @@ HAND_SCENE = re.compile(r"\b(hand|hands|finger\w*|grip\w*|grasp\w*|holding|held|
 
 
 def main():
-    p = argparse.ArgumentParser()
+    p = parser("statement pattern counts")
     a, cfg = setup(p)
     V = videos(cfg)
     V = V[V.split.isin(["train", "val"])].set_index("video_id")
@@ -49,13 +48,15 @@ def main():
         lines.append("|---|---|---|---|---|")
         for c in cols:
             lines.append(f"| {c} | {int(s[c].sum())} | {100 * s[c].mean():.1f} | {int(vid[c].sum())} | {100 * vid[c].mean():.1f} |")
-        both = (vid.v1 | vid.v2)
+        both = (vid["v1"] | vid["v2"])
+        tr_only = vid["transform"] & ~both
+        both_hand = both & vid["hand_scene"]
         lines.append(f"| v1 or v2 | | | {int(both.sum())} | {100 * both.mean():.1f} |")
-        lines.append(f"| transform & not (v1 or v2) | | | {int((vid.transform & ~both).sum())} | {100 * (vid.transform & ~both).mean():.1f} |")
-        lines.append(f"| (v1 or v2) & hand_scene | | | {int((both & vid.hand_scene).sum())} | {100 * (both & vid.hand_scene).mean():.1f} |")
+        lines.append(f"| transform & not (v1 or v2) | | | {int(tr_only.sum())} | {100 * tr_only.mean():.1f} |")
+        lines.append(f"| (v1 or v2) & hand_scene | | | {int(both_hand.sum())} | {100 * both_hand.mean():.1f} |")
         lines.append("")
     # which subset do transformation statements land in?
-    t = S[S.transform]
+    t = S[S["transform"]]
     lines.append("## transformation statements by subset")
     lines.append(t.subset.value_counts().to_string())
     out = Path(cfg["paths"]["work"]) / "results" / "statement_stats.md"
