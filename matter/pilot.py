@@ -376,8 +376,8 @@ SOURCE = {
 SOURCE["sam"] = [f for f in FEATURES if f not in sum(SOURCE.values(), [])]
 
 # DINOv2 candidate features (scripts/69_dino_context.py, GPU; absent in the base pilot)
-DINO_FEATURES = ["dino_sim_post_mean", "dino_sim_post_max", "dino_sim_reloc", "dino_sim_same_noun", "dino_drift_pre",
-                 "dino_missing"]
+DINO_FEATURES = ["dino_sim_post_mean", "dino_sim_post_max", "dino_sim_pre", "dino_sim_reloc", "dino_sim_same_noun",
+                 "dino_drift_pre", "dino_missing"]
 SOURCE["dino"] = DINO_FEATURES
 BASE35 = [f for f in FEATURES if f not in SOURCE["raft"]]
 FEATURE_SETS = {"base35": BASE35, "base+raft": FEATURES, "base+dino": BASE35 + DINO_FEATURES,
