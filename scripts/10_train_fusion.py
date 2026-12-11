@@ -52,8 +52,13 @@ for name, key, size in runs:
     for seed in cfg["fusion"]["seeds"]:
         gv = lambda d: fv["v"][[vi[x] for x in d.video_id]]
         gf = (lambda d: None) if key is None else (lambda d: fr[key][[ri[x] for x in d.video_id]].astype(np.float32))
+        hd = wd(cfg, "results") / "heads"
+        hd.mkdir(parents=True, exist_ok=True)
+        safe = name.replace("[", "_").replace("]", "").replace(",", "_").replace("+", "p")
         lt, lv, best = train_eval(gv(X["train"]), gf(X["train"]), y_of(X["train"]), gv(X["val"]), gf(X["val"]),
-                                  y_of(X["val"]), gv(X["test"]), gf(X["test"]), c, seed)
+                                  y_of(X["val"]), gv(X["test"]), gf(X["test"]), c, seed,
+                                  curve_path=hd / f"{safe}_{a.task}{TAG}_seed{seed}_curve.csv",
+                                  save_path=hd / f"{safe}_{a.task}{TAG}_seed{seed}.pt")
         for split, d, lg in (("val", X["val"], lv), ("test", X["test"], lt)):
             rows += [dict(video_id=v, model=name, seed=seed, split=split, score=float(s)) for v, s in zip(d.video_id, lg)]
         print(f"{name} seed {seed}: val AUROC {best:.4f}", flush=True)

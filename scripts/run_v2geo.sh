@@ -6,6 +6,7 @@
 #
 #   export S="--set paths.videos=... paths.metadata=..."      # the same S as always
 #   mkdir -p work_v2geo
+#   bash scripts/run_v2geo.sh probe                                        # val only (~30 min): outcome shift vs v1b
 #   nohup bash scripts/run_v2geo.sh val  >> work_v2geo/chain.log 2>&1 &   # remeasure all splits ... val + RAVE val
 #   nohup bash scripts/run_v2geo.sh test >> work_v2geo/chain.log 2>&1 &   # once, after the val run
 #
@@ -14,7 +15,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 STAGE="${1:-}"
-[[ "$STAGE" == "val" || "$STAGE" == "test" ]] || { echo "usage: bash scripts/run_v2geo.sh val|test"; exit 2; }
+[[ "$STAGE" == "val" || "$STAGE" == "test" ]] || { echo "usage: bash scripts/run_v2geo.sh probe|val|test"; exit 2; }
 [[ "${S:-}" == --set* ]] || { echo "S is not set (export S=\"--set paths.videos=... paths.metadata=...\")"; exit 2; }
 V1=work; W=work_v2geo; D=$W/chain
 WORKERS="${WORKERS:-16}"
@@ -40,6 +41,21 @@ setup_w() {  # read-only links to v1 inputs; videos.pkl is copied because 05b re
   [[ -e $W/videos.pkl ]] || cp $V1/videos.pkl $W/videos.pkl
   ls -l $W $W/features
 }
+
+if [[ "$STAGE" == "probe" ]]; then       # 12/11: val only, ~30 min on CPU; answers "does v2geo change the outcomes?"
+  step tests      python -m pytest -q tests
+  step setup      setup_w
+  python - <<'PY'
+import pandas as pd
+V = pd.read_pickle("work_v2geo/videos.pkl")
+V[(V.split == "val") & V.subset.isin(["P", "HN", "CN"])][["video_id"]].to_csv("work_v2geo/probe_ids.csv", index=False)
+print("probe ids:", (V.split == "val").sum())
+PY
+  step probe_remeasure python scripts/05_remeasure.py $S $TOK --out series --workers "$WORKERS" --skip-existing \
+                    --ids work_v2geo/probe_ids.csv --note "12/11 v2geo probe (val only)"
+  python scripts/50_probe_exist.py $S --a work_v1b --b work_v2geo --ids work_v2geo/probe_ids.csv | tee $W/probe_result.txt
+  echo "== probe finished $(date '+%m/%d %H:%M'): $W/probe_result.txt"
+fi
 
 if [[ "$STAGE" == "val" ]]; then
   step tests      python -m pytest -q tests

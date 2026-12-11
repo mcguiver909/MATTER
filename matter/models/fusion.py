@@ -37,8 +37,11 @@ def focal_loss(logits, y, gamma=2.0, pos_weight=None):
     return ((1 - pt) ** gamma * bce).mean()
 
 
-def train_eval(Xv_tr, Xf_tr, y_tr, Xv_va, Xf_va, y_va, Xv_te, Xf_te, cfg: dict, seed: int):
-    """Train on train, early-stop on val AUROC, return test logits (and val logits)."""
+def train_eval(Xv_tr, Xf_tr, y_tr, Xv_va, Xf_va, y_va, Xv_te, Xf_te, cfg: dict, seed: int, curve_path=None,
+               save_path=None):
+    """Train on train, early-stop on val AUROC, return test logits (and val logits).
+    curve_path: CSV of per-epoch train/val loss and AUROC (12/11). save_path: the chosen head's state dict and the
+    aux standardisation (mu, sd), so new videos can be scored later (course requirement: run on unseen data)."""
     import torch
     from sklearn.metrics import roc_auc_score
     c = cfg["fusion"]
@@ -55,8 +58,12 @@ def train_eval(Xv_tr, Xf_tr, y_tr, Xv_va, Xf_va, y_va, Xv_te, Xf_te, cfg: dict, 
     vva, fva, vte, fte = T(Xv_va), T(Xf_va), T(Xv_te), T(Xf_te)
     model = build(n_aux, c["hidden"], c["rule_proj"], c["dropout"]).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=c["lr"], weight_decay=c["weight_decay"])
-    best, best_state, bad = -1, None, 0
+    best, best_state, bad, best_ep = -1, None, 0, 0
     n = len(ytr)
+    yva_t = T(y_va)
+    lossf = (lambda lg, y: torch.nn.functional.binary_cross_entropy_with_logits(lg, y)) if c.get("loss", "focal") == "bce" \
+        else (lambda lg, y: focal_loss(lg, y, c["focal_gamma"]))
+    curve = []
     for ep in range(c["epochs"]):
         model.train()
         perm = torch.randperm(n, device=dev)
@@ -72,10 +79,14 @@ def train_eval(Xv_tr, Xf_tr, y_tr, Xv_va, Xf_va, y_va, Xv_te, Xf_te, cfg: dict, 
             opt.step()
         model.eval()
         with torch.no_grad():
-            lv = model(vva, fva).cpu().numpy()
-        auc = roc_auc_score(y_va, lv) if len(np.unique(y_va)) == 2 else 0
+            lt_, lv_ = model(vtr, ftr), model(vva, fva)
+            lv = lv_.cpu().numpy()
+            curve.append(dict(epoch=ep, train_loss=float(lossf(lt_, ytr)), val_loss=float(lossf(lv_, yva_t)),
+                              train_auroc=roc_auc_score(y_tr, lt_.cpu().numpy()) if len(np.unique(y_tr)) == 2 else 0,
+                              val_auroc=roc_auc_score(y_va, lv) if len(np.unique(y_va)) == 2 else 0))
+        auc = curve[-1]["val_auroc"]
         if auc > best:
-            best, bad = auc, 0
+            best, bad, best_ep = auc, 0, ep
             best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
         else:
             bad += 1
@@ -83,5 +94,19 @@ def train_eval(Xv_tr, Xf_tr, y_tr, Xv_va, Xf_va, y_va, Xv_te, Xf_te, cfg: dict, 
                 break
     model.load_state_dict(best_state)
     model.eval()
+    if curve_path:
+        import csv
+        with open(curve_path, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(curve[0]))
+            w.writeheader()
+            w.writerows(curve)
+        c0, cb = curve[0], curve[best_ep]
+        print(f"    curve: epoch 0 loss {c0['train_loss']:.4f}/{c0['val_loss']:.4f} AUROC {c0['train_auroc']:.3f}/"
+              f"{c0['val_auroc']:.3f} -> chosen epoch {best_ep} loss {cb['train_loss']:.4f}/{cb['val_loss']:.4f} "
+              f"AUROC {cb['train_auroc']:.3f}/{cb['val_auroc']:.3f} (train/val)", flush=True)
+    if save_path:
+        torch.save(dict(state=best_state, n_aux=n_aux, hidden=c["hidden"], proj=c["rule_proj"], dropout=c["dropout"],
+                        mu=None if not n_aux else mu, sd=None if not n_aux else sd, best_epoch=best_ep,
+                        val_auroc=best), save_path)
     with torch.no_grad():
         return model(vte, fte).cpu().numpy(), model(vva, fva).cpu().numpy(), best
