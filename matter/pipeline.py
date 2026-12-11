@@ -195,6 +195,59 @@ def perceive(row, models: Models, cfg) -> dict:
                 timing=dict(sam=t_sam, link=t_link, recheck=t_re, moge=t_moge, raft=t_raft, total=time.time() - t0))
 
 
+def perceive_extra(row, P: dict, models: Models, cfg, extra_prompts: list[str]) -> dict:
+    """12/11 (prereg §22): track EXTRA generic prompts (e.g. object, utensil, tool) on a video whose raw perception
+    P already exists, and merge the new tracks into a copy of P. SAM + DINOv2 linking + crop re-checks run for the
+    new prompts only; MoGe points, RAFT flows and the geometry frames are reused unchanged. New tracks are tagged
+    extra=True so stage B audits them even though their prompt is generic; prompts already in P are skipped."""
+    C = cfg["perception"]
+    t0 = time.time()
+    have = {tr["prompt"] for tr in P["tracks"]} | set(P["prompts"]["objects"]) | set(P["prompts"]["extra"])
+    new = [q for q in extra_prompts if q not in have]
+    Q = {k: v for k, v in P.items()}
+    Q["tracks"] = list(P["tracks"])
+    Q["recheck"] = dict(P.get("recheck", {}))
+    Q["prompts"] = dict(P["prompts"], extra_generic=new)
+    if not new:
+        Q["timing_extra"] = dict(sam=0.0, total=0.0)
+        return Q
+    frames, times_all, fps, idx_all = read_frames(row["video_path"])
+    T = len(frames)
+    sam = models.sam.track(row["video_path"], new, T, fps, downsample=4, frames=frames)
+    t_sam = time.time() - t0
+    raw = to_tracks(sam, T, C["sam3"]["min_area_frac"])
+    for tr in raw:                                            # keep ids apart from the original tracks
+        tr["obj_id"] = f"x{tr['obj_id']}"
+    crops, keys = endpoint_crops(frames, raw, 4)
+    emb = dict(zip(keys, models.dino.embed(crops))) if crops else {}
+    tracks = link_tracks(raw, fps, emb, max_gap_s=cfg["measure"]["persistent_check_s"])
+    M = cfg["measure"]
+    win = int(round(M["persistent_check_s"] * fps))
+    budget = int(C["sam3"].get("max_rechecks", 24))
+    for tr in tracks:
+        tr["extra"] = True
+        tr["masks"] = {int(t): m for t, m in tr["masks"].items()}
+        runs = present_runs(tr["area"] > 0)
+        for k, (s_, e) in enumerate(runs):
+            if budget <= 0:
+                break
+            nxt = runs[k + 1][0] if k + 1 < len(runs) else None
+            if e < T:
+                hi = nxt if (nxt is not None and nxt - e < win) else min(T, e + win)
+                Q["recheck"][(tr["obj_id"], "vanish", e)] = models.sam.recheck(frames, tr["prompt"], tr["box"][e - 1], e, hi)
+                budget -= 1
+            if s_ > 0 and budget > 0:
+                prev_end = runs[k - 1][1] if k > 0 else None
+                lo = max(0, s_ - win) if prev_end is None else max(prev_end, s_ - win)
+                Q["recheck"][(tr["obj_id"], "appear", s_)] = models.sam.recheck(frames, tr["prompt"], tr["box"][s_], lo, s_)
+                budget -= 1
+        Q["prompts"]["material"].setdefault(tr["prompt"], "rigid")   # generic prompts: audited as rigid
+    Q["tracks"] += tracks
+    Q["n_raw_tracks"] = P.get("n_raw_tracks", 0) + len(raw)
+    Q["timing_extra"] = dict(sam=t_sam, n_new_tracks=len(tracks), total=time.time() - t0)
+    return Q
+
+
 # ------------------------------------------------------------------ stage B helpers
 def _propagate(yx, flows_from, shape):
     """Move geometry-grid pixel coordinates through a chain of flows on the same grid."""
@@ -252,11 +305,12 @@ def measure(row, P: dict, cfg) -> dict:
 
     # F6: collective / vague prompts (collection, pair, item ...) are not audited as single objects
     generic_excluded = sorted({tr["prompt"] for tr in tracks if tr["prompt"] in GENERIC})
-    audited = [k for k, tr in enumerate(tracks) if tr["prompt"] not in TOOL_PROMPTS and tr["prompt"] not in GENERIC]
+    audited = [k for k, tr in enumerate(tracks) if tr.get("extra") or
+               (tr["prompt"] not in TOOL_PROMPTS and tr["prompt"] not in GENERIC)]
     geo_on = str(M.get("existence_check", "v1")) == "v2geo"
     if geo_on:                                   # v2geo (prereg §20): caption words that are not objects
         from .measure.geo_check import NONOBJECT
-        audited = [k for k in audited if tracks[k]["prompt"] not in NONOBJECT]
+        audited = [k for k in audited if tracks[k].get("extra") or tracks[k]["prompt"] not in NONOBJECT]
     by_prompt: dict = {}
     for k, tr in enumerate(tracks):
         by_prompt.setdefault(tr["prompt"], []).append(k)

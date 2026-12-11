@@ -15,7 +15,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 STAGE="${1:-}"
-[[ "$STAGE" == "val" || "$STAGE" == "test" ]] || { echo "usage: bash scripts/run_v2geo.sh probe|val|test"; exit 2; }
+[[ "$STAGE" == "probe" || "$STAGE" == "val" || "$STAGE" == "test" ]] || { echo "usage: bash scripts/run_v2geo.sh probe|val|test"; exit 2; }
 [[ "${S:-}" == --set* ]] || { echo "S is not set (export S=\"--set paths.videos=... paths.metadata=...\")"; exit 2; }
 V1=work; W=work_v2geo; D=$W/chain
 WORKERS="${WORKERS:-16}"

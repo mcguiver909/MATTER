@@ -350,3 +350,12 @@
 - 미구현(후보): 사라진 자리의 DINOv2 패치가 배경과 같은지(배경 드러남의 외형 확인). 재측정이 영상을 다시 읽어야 해 보류.
 - 확인 순서: `run_v2geo.sh probe`(val만 재측정, `50_probe_exist.py`로 v1b 대비 보류 사유·검증 비율·CN 사건 비율 비교) → `51_hold_cards.py --select missed`(전문가 시점 ±1초 안의 보류 후보를 실제 프레임+마스크+깊이+흐름으로 봄) → 가림 보류가 줄고 CN 사건이 크게 늘지 않으면 전체 `val` 체인 → test 1회.
 - fusion 헤드: 10번이 epoch별 train/val loss·AUROC를 `results/heads/*_curve.csv`에, 고른 헤드와 정규화 통계를 `*.pt`에 저장한다(과제 요구 (a): 처음 보는 영상 실행). 09의 VideoMAE 미세조정도 epoch별 loss를 `videomae/<task>_curve.csv`에 남긴다.
+
+## 22. 추출 설정 변경: 일반 프롬프트 추가 (12/11 밤, val 미탐 분석을 본 뒤)
+
+- 왜 (`52_miss_review_csv.py`, train+val): RAVE 815개 중 전문가 물체가 추적 명사에 있는 영상 305개(37%). 미탐 30개 중 28개가 캡션에 없는 물체(spoon, fork, knife, brush, ball, ice, lemon slice, bullet, cloth, handle …). 생성 모델은 캡션의 주인공은 유지하고 **프롬프트 밖 소품**을 없애거나 만든다. 캡션 명사만 추적하는 지금 설정으로는 이 영상에서 어떤 규칙도 사건을 낼 수 없다.
+- 변경: 기존 raw(캡션 명사 ≤4 + hand 등)에 일반 프롬프트 `object, utensil, tool, item, cloth`를 **SAM으로만 추가 추적**하고(`matter.pipeline.perceive_extra`, `04 --extra-prompts`), DINOv2 재연결·크롭 재검사는 새 트랙에만 돌린다. MoGe 점 지도·RAFT 흐름·기하 프레임은 재사용. 결과는 `work/raw_x`(원본 `work/raw` 불변). 새 트랙은 `extra=True`로 표시되어 GENERIC·NONOBJECT 필터와 무관하게 감사 대상이 되고, 재질은 rigid로 둔다.
+- 범위: P/HN/CN 전부(train/val/test), test 포함 — test를 한 번만 보려면 같은 설정으로 뽑혀 있어야 한다. GPU 4장, 영상당 약 90 s, 약 16시간.
+- 이것은 val 결과(미탐 분석)를 본 뒤 바꾼 추출 설정이다. 논문에 그렇게 적는다. 프롬프트 목록은 미탐 30개의 물체 범주에서 정했고 val 점수를 보고 고르지 않는다. test는 여전히 동결 뒤 1회.
+- 기대와 한계(미리 적음): 첫 칸(305)이 넓어지지만 후보가 2배쯤 늘어 CN 가짜 사건도 는다. P와 CN의 사건 비율 차(지금 9%p)가 벌어지는지로 판정한다. 일반 프롬프트의 마스크는 캡션 명사보다 불안정하므로 §21의 3D 보류 규칙이 함께 있어야 한다. 사건 선택 규칙(Z 동률 → 이른 시각)은 후보가 많아질수록 엉뚱한 물체를 고르기 쉬워 별도 수정 대상.
+- 확인: `52`의 깔때기를 `raw_x`로 다시 세어 305 → ?; 그다음 `run_v2geo.sh`를 `--raw raw_x`로 돌린 작업 폴더(`work_v2geo_x`)에서 val 체인 → v1b / v2geo / v2geo+x 나란히.
