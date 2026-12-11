@@ -25,6 +25,7 @@ import pandas as pd
 from _common import parser, setup  # noqa: E402
 from matter.config import work_dir  # noqa: E402
 from matter.context import FEATURES, GROUPS, MISSING_BITS, gt_all_patterns  # noqa: E402
+from matter.eval.rave import load_synonyms  # noqa: E402
 from matter.pilot import (PilotModel, HISTORY, rule_v1b, auroc, ap, brier_ece, tau_fp_per_video, candidate_metrics,  # noqa: E402
                           event_metrics, scene_bootstrap, shuffle_groups, write_log, _sigmoid, SOURCE,
                           evidence_reliability, selective_metrics, FEATURE_SETS, DINO_FEATURES)
@@ -114,6 +115,7 @@ def main():
     vid_index = {v: i for i, v in enumerate(vid_order)}
     df["vid_idx"] = df.video_id.map(vid_index).fillna(-1).astype(int)
     gts = gts_from(cfg, df)
+    SYN = load_synonyms(Path("configs/rave_synonyms.yaml")) if Path("configs/rave_synonyms.yaml").exists() else {}
     res_dir = work_dir(cfg, "pilot", "results")
     models = [m for m in MODELS if not (a.fast and m == "gmm")]
     # optional M2/M4 feature: VideoMAE E3 logit of the 1 s window nearest to the candidate time (45 --all)
@@ -174,7 +176,7 @@ def main():
                 lm = ((lab == "violation") | ((lab == "normal") & (va.subset.values == "CN")))
                 correct = ((s_va > tau).astype(int) == (lab == "violation").astype(int))[lm]
                 cm["rel_auroc_correct"] = auroc(correct.astype(int), rel[va_m][lm]) if len(np.unique(correct)) == 2 else np.nan
-                em = event_metrics(va, s_va, tau, {v: g for v, g in gts.items() if v in set(va.video_id)}, None)
+                em = event_metrics(va, s_va, tau, {v: g for v, g in gts.items() if v in set(va.video_id)}, None, syn=SYN)
                 rows.append(dict(fold=k, seed=seed, model=name, tau=tau, **summ, **cm, **em))
                 if seed == seeds[0]:
                     oof[name][va_m] = s_va
@@ -185,11 +187,13 @@ def main():
                         s7 = m7.score(va)
                         tau7 = tau_fp_per_video(m7.score(cn_tr), cn_tr.video_id.values, 0.1)
                         abl_rows.append(dict(fold=k, model=name, ablation=f"set_{fs_name}", **candidate_metrics(va, s7, tau7),
-                                             **event_metrics(va, s7, tau7, {v: gg for v, gg in gts.items() if v in set(va.video_id)}, None)))
+                                             **event_metrics(va, s7, tau7, {v: gg for v, gg in gts.items() if v in set(va.video_id)}, None, syn=SYN)))
                 # --- ablations on the two main learned models
                 if name in ("shrink_gauss", "supervised", "mlp") and seed == seeds[0]:
                     for src, fs in SOURCE.items():
                         feats = [f for f in FEATURES if f not in fs]
+                        if len(feats) == len(FEATURES):          # source absent from the base vector (e.g. dino)
+                            continue
                         m6 = PilotModel(name, feats, seed=seed).fit(tr, tr.label.values)
                         s6 = m6.score(va)
                         tau6 = tau_fp_per_video(m6.score(cn_tr), cn_tr.video_id.values, 0.1)
@@ -200,7 +204,7 @@ def main():
                         s2 = m2.score(va)
                         tau2 = tau_fp_per_video(m2.score(cn_tr), cn_tr.video_id.values, 0.1)
                         abl_rows.append(dict(fold=k, model=name, ablation=f"minus_{g}", **candidate_metrics(va, s2, tau2),
-                                             **event_metrics(va, s2, tau2, {v: gg for v, gg in gts.items() if v in set(va.video_id)}, None)))
+                                             **event_metrics(va, s2, tau2, {v: gg for v, gg in gts.items() if v in set(va.video_id)}, None, syn=SYN)))
                         oof_abl.setdefault((name, f"minus_{g}"), np.full(len(df), np.nan))[va_m] = s2
                         m3 = PilotModel(name, GROUPS[g], seed=seed).fit(tr, tr.label.values)
                         s3 = m3.score(va)
@@ -214,7 +218,7 @@ def main():
                     ok, _ = rule_v1b(va)
                     s5 = np.where(ok, s_va, s_va.min() - 1)
                     abl_rows.append(dict(fold=k, model=name, ablation="plus_hard_gate", **candidate_metrics(va, s5, tau),
-                                         **event_metrics(va, s5, tau, {v: gg for v, gg in gts.items() if v in set(va.video_id)}, None)))
+                                         **event_metrics(va, s5, tau, {v: gg for v, gg in gts.items() if v in set(va.video_id)}, None, syn=SYN)))
         print(f"fold {k} done", flush=True)
     R = pd.DataFrame(rows); R.to_csv(res_dir / "models.csv", index=False)
     (res_dir / "timing.json").write_text(json.dumps(dict(seconds=_time.time() - _t0, peak_rss_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
@@ -249,8 +253,8 @@ def main():
             d = df[ok].reset_index(drop=True); s = s[ok]
             tau = tau_fp_per_video(s[(d.subset == "CN").values], d.video_id.values[(d.subset == "CN").values], 0.1)
             for metric, fn in [("auroc_viol_vs_cn", lambda dd, ss: candidate_metrics(dd, ss, tau)["auroc_viol_vs_cn"]),
-                               ("joint_ap", lambda dd, ss: event_metrics(dd, ss, tau, {v: g for v, g in gts.items() if v in set(dd.video_id)}, None)["joint_ap"]),
-                               ("temporal_hit_tc", lambda dd, ss: event_metrics(dd, ss, tau, {v: g for v, g in gts.items() if v in set(dd.video_id)}, None)["temporal_hit_tc"])]:
+                               ("joint_ap", lambda dd, ss: event_metrics(dd, ss, tau, {v: g for v, g in gts.items() if v in set(dd.video_id)}, None, syn=SYN)["joint_ap"]),
+                               ("temporal_hit_tc", lambda dd, ss: event_metrics(dd, ss, tau, {v: g for v, g in gts.items() if v in set(dd.video_id)}, None, syn=SYN)["temporal_hit_tc"])]:
                 mean, lo, hi = scene_bootstrap(d, s, fn, n=a.boot)
                 brows.append(dict(model=name, metric=metric, mean=mean, lo=lo, hi=hi, n_scenes=d.scene.nunique()))
     pd.DataFrame(brows).to_csv(res_dir / "bootstrap.csv", index=False)

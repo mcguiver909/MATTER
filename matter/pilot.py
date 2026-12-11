@@ -274,9 +274,11 @@ def candidate_metrics(df: pd.DataFrame, s: np.ndarray, tau: float) -> dict:
     return out
 
 
-def event_metrics(df: pd.DataFrame, s: np.ndarray, tau: float, gts: dict, V: pd.DataFrame, tol=0.5) -> dict:
-    """Event level on videos with expert times (P) plus FP/video on CN and HN."""
+def event_metrics(df: pd.DataFrame, s: np.ndarray, tau: float, gts: dict, V: pd.DataFrame = None, tol=0.5,
+                  syn: dict | None = None) -> dict:
+    """Event level on videos with expert times (P) plus FP/video on CN and HN. syn: noun -> synonym group."""
     out = {}
+    syn = syn or {}
     df = df.assign(score=s)
     vids_gt = [v for v in gts if v in set(df.video_id)]
     # joint AP: rank all candidates of GT videos; TP = first candidate matching each GT (noun+time+kind by label)
@@ -302,8 +304,9 @@ def event_metrics(df: pd.DataFrame, s: np.ndarray, tau: float, gts: dict, V: pd.
     for v in vids_gt:
         d = df[df.video_id == v]
         nouns = set(d.prompt_norm.values)
+        groups = set(d.prompt_group.values)
         for gi, (t0, t1, pats, gnouns) in enumerate(gts[v]):
-            if not gnouns or (gnouns & nouns) or any(g in d.prompt_group.values for g in gnouns):
+            if not gnouns or (gnouns & nouns) or ({syn.get(g, g) for g in gnouns} & groups):
                 cov += 1
             if ((d.label.values == "violation") & (d.gt_idx.values == gi)).any():
                 crec += 1
