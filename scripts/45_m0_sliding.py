@@ -44,6 +44,8 @@ def main():
     p.add_argument("--split", default="val", choices=["val", "test"])
     p.add_argument("--lengths", default="1.0,2.0")
     p.add_argument("--stride", type=float, default=0.25)
+    p.add_argument("--all", action="store_true", help="pilot v3.1: all P/HN/CN videos of the split (dev = train+val), "
+                   "not only RAVE, so window logits exist for normal candidates (M2/M4)")
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--limit", type=int, default=0, help="first N videos only (a quick check)")
     a, cfg = setup(p)
@@ -57,8 +59,9 @@ def main():
     else:
         lengths = [float(x) for x in a.lengths.split(",")]
     V = videos(cfg)
-    V = V[V.subset.isin(EVAL_SUBSETS) & (V.split == a.split)].reset_index(drop=True)
-    V = V[rave_mask(V) & (V.video_path.fillna("") != "")]
+    splits = ["train", "val"] if a.split == "dev" else [a.split]
+    V = V[V.subset.isin(EVAL_SUBSETS) & V.split.isin(splits)].reset_index(drop=True)
+    V = V[(rave_mask(V) if not a.all else np.ones(len(V), bool)) & (V.video_path.fillna("") != "")]
     if a.limit:
         V = V.head(a.limit)
     print(f"{a.split}: {len(V)} RAVE videos, window lengths {lengths} s, stride {a.stride} s", flush=True)
