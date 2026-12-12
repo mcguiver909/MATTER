@@ -72,7 +72,9 @@ def _covered(tracks, k, f):
     return float((m & u).sum() / m.sum())
 
 
-def dino_features(P, frames, cands: pd.DataFrame, emb, W_a=1.0):
+def dino_features(P, frames, cands: pd.DataFrame, emb, W_a=1.0, follow=False):
+    """follow (oracle rows): the object may still be tracked after t, so the 'post' crops use the tracked box of each frame
+    when it exists and the last reference box otherwise; candidate rows (D = run end) always use the last box."""
     fps, T = float(P["fps"]), int(P["n_native"])
     tracks = P["tracks"]
     wa = int(round(W_a * fps))
@@ -85,14 +87,14 @@ def dino_features(P, frames, cands: pd.DataFrame, emb, W_a=1.0):
         unocc = [f for f in pool if _covered(tracks, k, f) < 0.2]
         ref = (unocc[-3:] if c.kind != "A" else unocc[:3]) or (pool[-3:] if c.kind != "A" else pool[:3])
         tmpl_crops = [x for x in (crop(frames, f, tr["box"][f]) for f in ref) if x is not None]
-        out = dict(video_id=c.video_id, track=int(c.track), kind=c.kind, t=c.t, **{f: 0.0 for f in DINO_FEATURES})
+        out = dict(**({"row_id": c.row_id} if hasattr(c, "row_id") else {}), video_id=c.video_id, track=int(c.track), kind=c.kind, t=c.t, **{f: 0.0 for f in DINO_FEATURES})
         if not tmpl_crops:
             out["dino_missing"] = 1.0
             rows.append(out); continue
         last_box = tr["box"][ref[-1]]
-        post_crops = [x for x in (crop(frames, f, last_box) for f in range(t, min(T, t + wa), 2)) if x is not None] if c.kind != "A" else []
+        post_crops = [x for x in (crop(frames, f, tr["box"][f] if follow and tr["area"][f] > 0 else last_box) for f in range(t, min(T, t + wa), 2)) if x is not None] if c.kind != "A" else []
         first_box = tr["box"][ref[0]] if c.kind == "A" else None
-        pre_crops_A = [x for x in (crop(frames, f, first_box) for f in range(max(0, t - wa), t, 2)) if x is not None] if c.kind == "A" else []
+        pre_crops_A = [x for x in (crop(frames, f, tr["box"][f] if follow and tr["area"][f] > 0 else first_box) for f in range(max(0, t - wa), t, 2)) if x is not None] if c.kind == "A" else []
         pre_crop = crop(frames, max(0, ref[-1] - int(fps)), tr["box"][max(0, ref[-1] - int(fps))]) if (c.kind != "A" and tr["area"][max(0, ref[-1] - int(fps))] > 0) else None
         same = [j for j, o in enumerate(tracks) if j != int(c.track) and o["prompt"] == tr["prompt"]]
         reloc_crops, alive_crops = [], []
@@ -131,10 +133,14 @@ def main():
     p = parser("dino context")
     p.add_argument("--split", default="dev"); p.add_argument("--raw", default="raw"); p.add_argument("--limit", type=int, default=0)
     p.add_argument("--simmaps", action="store_true"); p.add_argument("--fake", action="store_true", help="CPU stand-in (tests only)")
+    p.add_argument("--table", default="candidates", help="candidates | oracle (70)")
     a, cfg = setup(p)
     from matter.video import read_frames
     pd_ = work_dir(cfg, "pilot")
-    C = pd.read_pickle(pd_ / f"candidates_{a.split}.pkl")
+    C = pd.read_pickle(pd_ / f"{a.table}_{a.split}.pkl")
+    orc = a.table.startswith("oracle")
+    if orc:
+        C = C[C.ref_missing == 0]
     assert not (C.split == "test").any()
     V = videos(cfg).set_index("video_id")
     if a.fake:
@@ -148,12 +154,12 @@ def main():
         with gzip.open(work_dir(cfg, a.raw) / f"{vid}.pkl.gz", "rb") as f:
             P = pickle.load(f)
         frames, _, _, _ = read_frames(V.loc[vid, "video_path"])
-        rows += dino_features(P, frames, C[C.video_id == vid], emb)
+        rows += dino_features(P, frames, C[C.video_id == vid], emb, follow=orc)
         if (i + 1) % 25 == 0:
             print(f"{i + 1}/{len(vids)} videos, {time.time() - t0:.0f}s", flush=True)
     D = pd.DataFrame(rows)
-    D.to_pickle(pd_ / f"candidates_{a.split}_dino.pkl")
-    print(f"{len(D)} candidates, dino_missing {D.dino_missing.mean():.2%}, {time.time() - t0:.0f}s -> {pd_ / f'candidates_{a.split}_dino.pkl'}")
+    D.to_pickle(pd_ / f"{a.table}_{a.split}_dino{'_fake' if a.fake else ''}.pkl")
+    print(f"{len(D)} candidates, dino_missing {D.dino_missing.mean():.2%}, {time.time() - t0:.0f}s")
 
 
 if __name__ == "__main__":
