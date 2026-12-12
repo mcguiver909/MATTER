@@ -13,3 +13,9 @@ __pycache__/
 *.egg-info/
 .venv/
 .DS_Store
+
+# pilot / caches (never commit)
+work*/
+*.pkl.gz
+pilot_smoke*.zip
+*.joblib

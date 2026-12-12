@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from _common import parser, setup, videos, EVAL_SUBSETS  # noqa: E402
+from _common import parser, setup, videos, smoke_subset, EVAL_SUBSETS  # noqa: E402
 from matter.config import work_dir  # noqa: E402
 from matter.context import judged, gt_all_patterns, EXPLAINERS  # noqa: E402
 from matter.measure.existence import present_runs  # noqa: E402
@@ -37,8 +37,7 @@ def main():
     V = videos(cfg)
     splits = ["train", "val"] if a.split == "dev" else [a.split]
     V = V[V.split.isin(splits) & V.subset.isin(EVAL_SUBSETS)]
-    if a.limit:
-        V = V.head(a.limit)
+    V = smoke_subset(V, a.limit)                   # same videos as 62
     S = pd.read_pickle(Path(cfg["paths"]["work"]) / "statements_llm.pkl")
     gts = gt_all_patterns(S, V.video_id)
     syn = load_synonyms(Path("configs/rave_synonyms.yaml")) if Path("configs/rave_synonyms.yaml").exists() else {}

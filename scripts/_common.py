@@ -152,3 +152,18 @@ def freeze_check(cfg, allow_change: bool = False, note: str = ""):
             fh.write(json.dumps(dict(event="change", old=old["hash"], new=h, note=note)) + "\n")
         f.write_text(yaml.safe_dump(dict(hash=h, settings=snap), allow_unicode=True))
     return h
+
+
+def smoke_subset(V, limit: int):
+    """Smoke-test subset shared by 61/62 (audit I-19): limit//3 videos per subset, one video per scene, generators
+    taken in round-robin order so every generator is represented."""
+    if not limit:
+        return V
+    import pandas as pd
+    V = V.sample(frac=1, random_state=0)
+    out = []
+    for _, g in V.groupby("subset"):
+        g = g.drop_duplicates("scene").copy()
+        g["_rr"] = g.groupby("model").cumcount()
+        out.append(g.sort_values(["_rr", "model"]).head(max(1, limit // 3)).drop(columns="_rr"))
+    return pd.concat(out)

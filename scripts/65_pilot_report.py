@@ -30,15 +30,22 @@ def fmt(x, d=3):
 def main():
     p = parser("pilot report")
     p.add_argument("--split", default="dev")
+    p.add_argument("--table", default="candidates", help="candidates (62/64) | oracle (70/64 --table oracle)")
     a, cfg = setup(p)
-    pd_ = work_dir(cfg, "pilot"); rd = pd_ / "results"
-    L = ["# MATTER pilot results (exploratory, dev = train+val only; test untouched)", "",
-         "Small-sample, scene-5-fold, single seed unless stated. Numbers here are NOT final performance claims.", ""]
+    pd_ = work_dir(cfg, "pilot") if a.table == "candidates" else work_dir(cfg, "pilot", a.table)
+    rd = pd_ / "results"
+    L = [f"# MATTER pilot results — table `{a.table}` (exploratory, dev = train+val only; test untouched)", "",
+         "Small-sample, scene-5-fold, single seed unless stated. Numbers here are NOT final performance claims.",
+         "Labels are WEAK (LLM-extracted expert statements + heuristic causes). Positives < 20 => 'insufficient sample': "
+         "no AUROC/AP or Go/No-Go is read as performance.", ""]
+    MIN_POS = 20
+    n_pos = None
     aud = pd_ / f"audit_{a.split}.md"
     L += ["## 1. Cache audit and recall funnel", aud.read_text(encoding="utf-8") if aud.exists() else "not run (61)", ""]
-    cf = pd_ / f"candidates_{a.split}.pkl"
+    cf = pd_ / f"{a.table}_{a.split}.pkl"
     if cf.exists():
         df = pd.read_pickle(cf)
+        n_pos = int((df.label == "violation").sum())
         L += ["## 2. Candidate table", f"candidates {len(df)} from {df.video_id.nunique()} videos",
               "| | " + " | ".join(["D", "A", "R"]) + " |", "|---|---|---|---|"]
         for sub in ["P", "HN", "CN"]:
@@ -102,12 +109,21 @@ def main():
         mean = g.mean(numeric_only=True)
         def v(m, c):
             return float(mean.loc[m, c]) if m in mean.index and c in mean else np.nan
-        verdict["G-A context valid (supervised > type_len_only & missing_only)"] = v("supervised", "auroc_viol_vs_cn") > max(v("type_len_only", "auroc_viol_vs_cn"), v("missing_only", "auroc_viol_vs_cn")) + 0.05
-        verdict["G-B density ok (shrink_gauss within 0.05 of supervised)"] = v("shrink_gauss", "auroc_viol_vs_cn") >= v("supervised", "auroc_viol_vs_cn") - 0.05
-        verdict["G-C candidate recall >= 0.5"] = v("shrink_gauss", "candidate_recall") >= 0.5
-        verdict["G-D occlusion FP lower than rules at equal tau, recall not lower"] = (v("shrink_gauss", "fp_rate_occlusion_return") < v("rule_v1b", "fp_rate_occlusion_return")) and (v("shrink_gauss", "recall_viol_at_tau") >= v("rule_v1b", "recall_viol_at_tau"))
-        verdict["G-E tracker-miss separable (within 0.1 of occlusion)"] = v("shrink_gauss", "auroc_viol_vs_tracker_miss") >= v("shrink_gauss", "auroc_viol_vs_occlusion_return") - 0.1
-        verdict["G-F no missingness shortcut"] = v("missing_only", "auroc_viol_vs_cn") < v("supervised", "auroc_viol_vs_cn") - 0.1
+        # audit I-16: core criteria on the main learned head (supervised; mlp as comparison), extension criteria apart
+        pos_ok = (n_pos is None) or (n_pos >= MIN_POS)
+        gen = M.groupby(["model"])["auroc_viol_vs_cn"].mean() if "auroc_viol_vs_cn" in M else pd.Series(dtype=float)
+        verdict["[core] G-A context valid (supervised > type_len_only & missing_only & supervised_history by 0.05)"] = pos_ok and v("supervised", "auroc_viol_vs_cn") > max(v("type_len_only", "auroc_viol_vs_cn"), v("missing_only", "auroc_viol_vs_cn"), v("supervised_history", "auroc_viol_vs_cn")) + 0.05
+        verdict["[core] G-D occlusion FP lower than rules at equal tau, recall not lower (supervised)"] = pos_ok and (v("supervised", "fp_rate_occlusion_return") < v("rule_v1b", "fp_rate_occlusion_return")) and (v("supervised", "recall_viol_at_tau") >= v("rule_v1b", "recall_viol_at_tau"))
+        verdict["[core] G-E tracker-miss separable (supervised, within 0.1 of occlusion)"] = pos_ok and v("supervised", "auroc_viol_vs_tracker_miss") >= v("supervised", "auroc_viol_vs_occlusion_return") - 0.1
+        verdict["[core] G-F no missingness shortcut (missing_only < supervised - 0.1)"] = pos_ok and v("missing_only", "auroc_viol_vs_cn") < v("supervised", "auroc_viol_vs_cn") - 0.1
+        verdict["[comparison] G-B density within 0.05 of supervised"] = pos_ok and v("shrink_gauss", "auroc_viol_vs_cn") >= v("supervised", "auroc_viol_vs_cn") - 0.05
+        verdict["[extension] G-C automatic candidate recall >= 0.5"] = v("supervised", "candidate_recall") >= 0.5
+        if not pos_ok:
+            L += [f"**INSUFFICIENT SAMPLE: {n_pos} violation candidates (< {MIN_POS}). Model numbers above are not performance evidence; "
+                  "Go/No-Go core/comparison criteria are reported as NOT EVALUATED.**", ""]
+        if "n_viol_val" in M:
+            L += ["Positives per fold (val): " + ", ".join(f"fold{int(r.fold)}={int(r.n_viol_val)}" for r in M[M.model == "supervised"].itertuples())
+                  + f"; scenes per fold: " + ", ".join(f"{int(r.n_scenes_val)}" for r in M[M.model == "supervised"].itertuples()), ""]
     else:
         L += ["## 4-6. Models", "not run (64)", ""]
     bf = rd / "bootstrap.csv"
@@ -136,8 +152,21 @@ def main():
         L.append("")
     rt = rd / "roundtrip.json"
     L += ["## 9. Checkpoint round-trip", (json.dumps(json.loads(rt.read_text()), indent=1) if rt.exists() else "not run"), ""]
-    L += ["## 10. Go / No-Go (rules fixed before results; a pass is not a success claim)"]
-    L += [f"- {k}: {'PASS' if val else 'FAIL'}" for k, val in verdict.items()] if verdict else ["- not evaluated (64 not run)"]
+    pf = rd / "paired_bootstrap.csv"
+    if pf.exists() and pf.stat().st_size > 5:
+        Pp = pd.read_csv(pf)
+        L += ["## 9b. Paired scene-bootstrap (metric(a) - metric(b) on the same scene resamples)",
+              "| a | b | metric | diff | lo | hi | P(diff<=0) | scenes | positives |", "|---|---|---|---|---|---|---|---|---|"]
+        for r in Pp.itertuples():
+            L.append(f"| {r.a} | {r.b} | {r.metric} | {fmt(r.diff_mean)} | {fmt(r.lo)} | {fmt(r.hi)} | {fmt(r.p_diff_le_0)} | {r.n_scenes} | {r.n_viol} |")
+        L.append("")
+    L += ["## 10. Go / No-Go (rules fixed before results; a pass is not a success claim; [core] = verification RQ, "
+          "[comparison]/[extension] = not the RQ)"]
+    if verdict and n_pos is not None and n_pos < MIN_POS:
+        L += [f"- NOT EVALUATED for core/comparison: insufficient positives (n_viol={n_pos} < {MIN_POS})"]
+        L += [f"- {k}: {'PASS' if val else 'FAIL'}" for k, val in verdict.items() if k.startswith("[extension]")]
+    else:
+        L += [f"- {k}: {'PASS' if val else 'FAIL'}" for k, val in verdict.items()] if verdict else ["- not evaluated (64 not run)"]
     L += ["", "## 11. Human sheet", "see pilot/sheet_<split>.csv (63); human results: TBD", ""]
     out = pd_ / "MATTER_PILOT_RESULTS.md"
     out.write_text("\n".join(L), encoding="utf-8")

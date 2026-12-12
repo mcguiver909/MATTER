@@ -41,7 +41,7 @@ def window_clip(frames: np.ndarray, fps: float, t0: float, t1: float, nf: int) -
 
 def main():
     p = parser(__doc__)
-    p.add_argument("--split", default="val", choices=["val", "test"])
+    p.add_argument("--split", default="val", choices=["val", "test", "dev"])
     p.add_argument("--lengths", default="1.0,2.0")
     p.add_argument("--stride", type=float, default=0.25)
     p.add_argument("--all", action="store_true", help="pilot v3.1: all P/HN/CN videos of the split (dev = train+val), "
@@ -59,6 +59,9 @@ def main():
     else:
         lengths = [float(x) for x in a.lengths.split(",")]
     V = videos(cfg)
+    if a.split == "dev":
+        print("WARNING (audit I-02): the e3 VideoMAE checkpoint was fine-tuned on train and early-stopped on val, so "
+              "dev window logits are IN-SAMPLE. 64 reports M2/M4 only with --allow-vm-leak and labels them as such.", flush=True)
     splits = ["train", "val"] if a.split == "dev" else [a.split]
     V = V[V.subset.isin(EVAL_SUBSETS) & V.split.isin(splits)].reset_index(drop=True)
     V = V[(rave_mask(V) if not a.all else np.ones(len(V), bool)) & (V.video_path.fillna("") != "")]

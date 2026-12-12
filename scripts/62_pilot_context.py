@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from _common import parser, setup, videos, EVAL_SUBSETS  # noqa: E402
+from _common import parser, setup, videos, smoke_subset, EVAL_SUBSETS  # noqa: E402
 from matter.config import work_dir  # noqa: E402
 from matter.context import candidates_and_context, cause_label, match_gt, gt_all_patterns, step_table, FEATURES  # noqa: E402
 from matter.eval.rave import load_synonyms, norm_noun  # noqa: E402
@@ -34,9 +34,7 @@ def main():
     splits = ["train", "val"] if a.split == "dev" else [a.split]
     V = V[V.split.isin(splits) & V.subset.isin(a.subsets.split(","))].copy()
     assert not (V.split == "test").any()
-    if a.limit:                                   # smoke test: spread over subset x generator x scene
-        V = V.sample(frac=1, random_state=0).sort_values(["subset", "model", "scene"])
-        V = pd.concat([g.drop_duplicates("scene").head(max(1, a.limit // 3)) for _, g in V.groupby("subset")])
+    V = smoke_subset(V, a.limit)                  # smoke test: subset x generator x scene (shared with 61)
     S = pd.read_pickle(Path(cfg["paths"]["work"]) / "statements_llm.pkl")
     gts = gt_all_patterns(S, V.video_id)
     syn = load_synonyms(Path("configs/rave_synonyms.yaml")) if Path("configs/rave_synonyms.yaml").exists() else {}
@@ -51,19 +49,12 @@ def main():
             P = pickle.load(g)
         C = candidates_and_context(P, cfg)
         g_ = gts.get(r.video_id, [])
-        labs = match_gt(C, g_, syn)
-        for c, lab in zip(C, labs):
+        labs, gidx, nmatch = match_gt(C, g_, syn, return_idx=True)      # one representative per expert event (I-04)
+        for c, lab, gi, nm in zip(C, labs, gidx, nmatch):
             c.update(video_id=r.video_id, scene=r.scene, split=r.split, subset=r.subset, model=getattr(r, "model", ""),
                      label=lab, cause=cause_label(c) if lab == "normal" else "",
                      prompt_norm=norm_noun(c["prompt"]), prompt_group=syn.get(norm_noun(c["prompt"]), norm_noun(c["prompt"])),
-                     t_native=c["t"] * P["fps"], n_gt=len(g_))
-            # which GT event (first match) for joint AP bookkeeping
-            c["gt_idx"] = -1
-            if lab == "violation":
-                for gi, (t0_, t1_, pats, nouns) in enumerate(g_):
-                    if (t0_ - 0.5) <= c["t_c"] <= (t1_ + 0.5) or (t0_ - 0.5) <= c["t_v"] <= (t1_ + 0.5):
-                        c["gt_idx"] = gi
-                        break
+                     t_native=c["t"] * P["fps"], n_gt=len(g_), gt_idx=gi, gt_n_match=nm)
             rows.append(c)
         st = step_table(P, cfg)
         if len(st):

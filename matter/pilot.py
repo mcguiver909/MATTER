@@ -56,8 +56,8 @@ def fit_logistic(X, y, w=None, C=1.0, log=None, seed=0):
         b, a = theta[-1], theta[:-1]
         z = X @ a + b
         p = _sigmoid(z)
-        eps = 1e-9
-        nll = -np.sum(w * (y * np.log(p + eps) + (1 - y) * np.log(1 - p + eps))) / w.sum()
+        # exact log-loss via logaddexp (audit I-22): log(1+e^z) - y z
+        nll = np.sum(w * (np.logaddexp(0.0, z) - y * z)) / w.sum()
         obj = nll + 0.5 * lam * np.sum(a * a) * n / w.sum()
         g = X.T @ (w * (p - y)) / w.sum() + lam * a * n / w.sum()
         gb = np.sum(w * (p - y)) / w.sum()
@@ -114,8 +114,10 @@ class Gauss:
 
 # ---------------------------------------------------------------- the model wrapper (fit / score / save / load)
 class PilotModel:
-    def __init__(self, name: str, features: list[str], seed: int = 0, C: float = 1.0):
-        self.name, self.features, self.seed, self.C = name, list(features), seed, C
+    def __init__(self, name: str, features: list[str], seed: int = 0, C: float = 1.0, normal_set: str = "cn"):
+        """normal_set (audit I-07): 'cn' = negatives are CN-video normals only (density/history/v2 always CN);
+        'cn+p' = supervised heads also use the weak normal(P/HN) rows."""
+        self.name, self.features, self.seed, self.C, self.normal_set = name, list(features), seed, C, normal_set
         self.mean = self.sd = None
         self.per_type: dict = {}
         self.coef = self.intercept = None
@@ -128,15 +130,15 @@ class PilotModel:
         X = df[self.features].to_numpy(np.float64)
         X = np.nan_to_num(X, nan=0.0)
         if self.mean is None:
-            self.mean, self.sd = X.mean(0), X.std(0) + 1e-6
-        return (X - self.mean) / self.sd
+            self.mean, self.sd = X.mean(0), np.maximum(X.std(0), 0.05)   # floor: features constant in CN-train
+        return np.clip((X - self.mean) / self.sd, -10, 10)
 
     def fit(self, df_train: pd.DataFrame, labels_train: np.ndarray | None = None, step_train: np.ndarray | None = None):
         t0 = time.time()
         if self.name == "rule_v1b":
             pass
         elif self.name in ("diag_gauss", "shrink_gauss", "gmm", "history_only"):
-            normals = df_train[df_train.label.values == "normal"]
+            normals = df_train[(df_train.label.values == "normal") & (df_train.subset.values == "CN")]   # CN only (I-07)
             X = self._X(normals)
             kind = {"diag_gauss": "diag", "shrink_gauss": "shrink", "gmm": "gmm", "history_only": "diag"}[self.name]
             for ty in TYPES:
@@ -144,20 +146,26 @@ class PilotModel:
                 if m.sum() >= 20:
                     self.per_type[ty] = Gauss(kind, self.seed).fit(X[m])
             self.per_type["*"] = Gauss(kind, self.seed).fit(X)          # fallback for rare types
-            # calibration: ECDF of train-normal scores per type
+            # calibration (audit I-14): per-type median/MAD of train-normal NLL -> robust z (rank preserving; the
+            # earlier ECDF tied every outlier at 1.0)
             for ty, g in self.per_type.items():
                 m = (normals.kind.values == ty) if ty != "*" else np.ones(len(normals), bool)
-                self.cal[ty] = np.sort(g.nll(X[m]))
+                nl = g.nll(X[m])
+                med = float(np.median(nl))
+                mad = float(np.median(np.abs(nl - med))) * 1.4826
+                self.cal[ty] = (med, max(mad, 1e-6))
         elif self.name == "v2_cvp":
             assert step_train is not None
             # step columns: [vid_idx, track, t, v_t, v_t+1, feats...]
             Xs, ys = step_train[:, 5:], step_train[:, 4]
-            self.mean, self.sd = Xs.mean(0), Xs.std(0) + 1e-6
+            self.mean, self.sd = Xs.mean(0), np.maximum(Xs.std(0), 0.05)
             self.coef, self.intercept, self.info = fit_logistic((Xs - self.mean) / self.sd, ys, C=self.C, log=self.log,
                                                                 seed=self.seed)
         else:                                           # supervised variants
             assert labels_train is not None
             keep = np.isin(labels_train, ["violation", "normal"])
+            if self.normal_set == "cn":                 # I-07: weak normal(P/HN) rows out unless asked for
+                keep &= (labels_train == "violation") | (df_train.subset.values == "CN")
             X = self._X(df_train[keep])
             y = (labels_train[keep] == "violation").astype(float)
             w = np.where(y == 1, 0.5 / max(y.mean(), 1e-6), 0.5 / max(1 - y.mean(), 1e-6))
@@ -178,7 +186,8 @@ class PilotModel:
             g = self.per_type.get(ty, self.per_type.get("*"))
             key = ty if ty in self.per_type else "*"
             val = float(g.nll(X[i:i + 1])[0])
-            s[i] = np.searchsorted(self.cal[key], val) / max(len(self.cal[key]), 1) if calibrated else val
+            med, mad = self.cal[key]
+            s[i] = (val - med) / mad if calibrated else val
         return s
 
     def _score_cvp(self, df, step):
@@ -193,7 +202,7 @@ class PilotModel:
             r = key.get((int(c.vid_idx), int(c.track), fr - 1 if c.kind != "R" else fr))
             if r is None:
                 continue
-            x = (r[5:] - self.mean) / self.sd
+            x = np.clip((r[5:] - self.mean) / self.sd, -10, 10)
             p1 = _sigmoid(float(x @ self.coef + self.intercept))
             obs = r[4] if c.kind != "R" else 0.0            # R: still absent after release
             out[i] = -np.log(max(p1 if obs == 1 else 1 - p1, 1e-9))
@@ -245,12 +254,44 @@ def brier_ece(y, p, bins=10):
     return b, float(e)
 
 
-def tau_fp_per_video(scores: np.ndarray, video_ids: np.ndarray, fp_per_video: float = 0.1) -> float:
-    """Threshold such that the mean number of candidates above it per video (over the given videos) = fp_per_video."""
-    n_vid = max(len(np.unique(video_ids)), 1)
+def tau_fp_per_video(scores: np.ndarray, video_ids: np.ndarray, fp_per_video: float = 0.1, n_videos: int | None = None) -> float:
+    """Threshold such that the mean number of candidates above it per video = fp_per_video. n_videos (audit I-11):
+    the number of videos in the set INCLUDING those without candidates; default = videos present in video_ids."""
+    n_vid = max(int(n_videos) if n_videos else len(np.unique(video_ids)), 1)
     k = int(np.floor(fp_per_video * n_vid))
     s = np.sort(scores)[::-1]
     return float(s[k]) if k < len(s) else float(s[-1] - 1e-9) if len(s) else 0.0
+
+
+def tau_inner_oof(make_fit, tr: pd.DataFrame, fp_per_video: float = 0.1, k: int = 3, seed: int = 0,
+                  n_cn_videos: int | None = None, steps_tr=None, reps: int = 3) -> float:
+    """audit I-08: tau from OUT-OF-FOLD scores of the fold-train CN candidates. make_fit(df_inner_train) -> fitted
+    model; the fold-train set is split by scene into k inner folds (repeated `reps` times with different splits and
+    the OOF scores pooled), every CN candidate is scored by models that did not see its scene, and tau is the score
+    giving fp_per_video on the pooled OOF CN scores."""
+    if "scene" not in tr:
+        tr = tr.assign(scene=tr.video_id)
+    cn = (tr.subset.values == "CN")
+    pooled, pooled_vid = [], []
+    for rep in range(reps):
+        rng = np.random.default_rng(seed + 1000 * rep)
+        scenes = np.array(sorted(tr.scene.unique()))
+        rng.shuffle(scenes)
+        oof = np.full(len(tr), np.nan)
+        for part in np.array_split(scenes, k):
+            va_m = tr.scene.isin(set(part)).values
+            if not (va_m & cn).any() or (~va_m).sum() < 20:
+                continue
+            m = make_fit(tr[~va_m].reset_index(drop=True))
+            if m.name == "v2_cvp":
+                continue
+            oof[va_m & cn] = m.score(tr[va_m & cn].reset_index(drop=True), None)
+        ok = cn & np.isfinite(oof)
+        pooled.append(oof[ok]); pooled_vid.append(np.char.add(tr.video_id.values[ok].astype(str), f"#{rep}"))
+    if not pooled or not sum(len(x) for x in pooled):
+        return float("nan")
+    n_vid = (n_cn_videos if n_cn_videos else len(np.unique(tr.video_id.values[cn]))) * len(pooled)
+    return tau_fp_per_video(np.concatenate(pooled), np.concatenate(pooled_vid), fp_per_video, n_videos=n_vid)
 
 
 def candidate_metrics(df: pd.DataFrame, s: np.ndarray, tau: float) -> dict:
@@ -275,15 +316,19 @@ def candidate_metrics(df: pd.DataFrame, s: np.ndarray, tau: float) -> dict:
 
 
 def event_metrics(df: pd.DataFrame, s: np.ndarray, tau: float, gts: dict, V: pd.DataFrame = None, tol=0.5,
-                  syn: dict | None = None) -> dict:
-    """Event level on videos with expert times (P) plus FP/video on CN and HN. syn: noun -> synonym group."""
+                  syn: dict | None = None, n_videos: dict | None = None) -> dict:
+    """Event level on videos with expert times (P) plus FP/video on CN and HN. syn: noun -> synonym group.
+    gts must hold EVERY evaluated video with expert events (also those without candidates; audit I-12) and
+    n_videos = {"CN": n, "HN": n} the number of evaluated CN/HN videos including those without candidates (I-11)."""
     out = {}
     syn = syn or {}
+    n_videos = n_videos or {}
     df = df.assign(score=s)
     vids_gt = [v for v in gts if v in set(df.video_id)]
-    # joint AP: rank all candidates of GT videos; TP = first candidate matching each GT (noun+time+kind by label)
+    # joint AP: rank all candidates of GT videos; TP = first candidate matching each GT (noun+time+kind by label);
+    # the denominator counts every expert event, also in videos without candidates
     sub = df[df.video_id.isin(vids_gt)].sort_values("score", ascending=False)
-    n_gt = sum(len(gts[v]) for v in vids_gt)
+    n_gt = sum(len(v) for v in gts.values())
     tp, seen = [], set()
     for c in sub.itertuples():
         if c.label == "violation" and (c.video_id, c.gt_idx) not in seen:
@@ -326,9 +371,29 @@ def event_metrics(df: pd.DataFrame, s: np.ndarray, tau: float, gts: dict, V: pd.
     out["n_flagged"] = cond_n
     for sub_name in ("CN", "HN"):
         d = df[df.subset == sub_name]
-        nv = d.video_id.nunique()
+        nv = int(n_videos.get(sub_name) or d.video_id.nunique())
         out[f"fp_per_video_{sub_name}"] = float((d.score.values > tau).sum() / nv) if nv else float("nan")
+        out[f"n_videos_{sub_name}"] = nv
     return out
+
+
+def paired_scene_bootstrap(df: pd.DataFrame, s_a: np.ndarray, s_b: np.ndarray, fn, n=500, seed=0):
+    """audit I-15: CI of fn(model a) - fn(model b) on the SAME scene resamples. Returns (mean, lo, hi, p_b_ge_a)."""
+    rng = np.random.default_rng(seed)
+    scenes = df.scene.unique()
+    idx_by = {sc: np.where(df.scene.values == sc)[0] for sc in scenes}
+    vals = []
+    for _ in range(n):
+        pick = rng.choice(scenes, len(scenes), replace=True)
+        idx = np.concatenate([idx_by[p] for p in pick])
+        try:
+            vals.append(fn(df.iloc[idx], s_a[idx]) - fn(df.iloc[idx], s_b[idx]))
+        except Exception:
+            continue
+    vals = np.array([v for v in vals if np.isfinite(v)])
+    if not len(vals):
+        return (np.nan, np.nan, np.nan, np.nan)
+    return (float(vals.mean()), float(np.percentile(vals, 2.5)), float(np.percentile(vals, 97.5)), float((vals <= 0).mean()))
 
 
 def scene_bootstrap(df: pd.DataFrame, s: np.ndarray, fn, n=500, seed=0):
@@ -500,9 +565,12 @@ PilotModel.fit, PilotModel.score, PilotModel.save, PilotModel.load = _fit, _scor
 def evidence_reliability(df: pd.DataFrame) -> np.ndarray:
     """Fixed, non-learned reliability of the evidence behind a candidate (0..1): share of context sources observed,
     plus tracking stability. Used for selective evaluation (abstention), never as a class."""
-    parts = [1 - df.depth_missing.values, 1 - df.reseg_missing.values, 1 - df.hand_missing.values, 1 - df.flow_missing.values,
-             1 - df.occluder_missing.values, (df.n_same_noun_alive.values == 0).astype(float),
-             np.clip(df.run_len_pre.values / 0.5, 0, 1)]
+    # audit I-09: "no occluder" is evidence (the signature of an unexplained vanishing), not missing evidence.
+    # depth counts only when an occluder exists; hand_missing (a video property) is out.
+    occ = 1 - df.occluder_missing.values
+    depth_ok = np.where(occ == 1, 1 - df.depth_missing.values, 1.0)
+    parts = [depth_ok, 1 - df.reseg_missing.values, 1 - df.flow_missing.values,
+             (df.n_same_noun_alive.values == 0).astype(float), np.clip(df.run_len_pre.values / 0.5, 0, 1)]
     return np.mean(parts, axis=0)
 
 
@@ -519,9 +587,12 @@ def selective_metrics(df: pd.DataFrame, s: np.ndarray, r: np.ndarray, tau: float
         m = keep & labelled
         y = (lab[m] == "violation").astype(int)
         pred = (s[m] > tau).astype(int)
+        n_viol_all = int((lab == "violation").sum())
         out[f"abstain_{int(q * 100)}_coverage"] = float(keep.mean())
         out[f"abstain_{int(q * 100)}_auroc"] = auroc(y, s[m]) if len(np.unique(y)) == 2 else np.nan
-        out[f"abstain_{int(q * 100)}_viol_recall"] = float(pred[y == 1].mean()) if (y == 1).any() else np.nan
+        # audit I-10: recall over ALL violations (an abstained violation is a miss), plus the covered-only version
+        out[f"abstain_{int(q * 100)}_viol_recall"] = float(pred[y == 1].sum() / n_viol_all) if n_viol_all else np.nan
+        out[f"abstain_{int(q * 100)}_viol_recall_covered"] = float(pred[y == 1].mean()) if (y == 1).any() else np.nan
         out[f"abstain_{int(q * 100)}_fp_rate"] = float(pred[y == 0].mean()) if (y == 0).any() else np.nan
         out[f"abstain_{int(q * 100)}_risk"] = float((pred != y).mean()) if len(y) else np.nan
     return out

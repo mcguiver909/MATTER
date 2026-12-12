@@ -105,14 +105,16 @@ def candidates_and_context(P: dict, cfg: dict, W_b: float = 1.0, W_a: float = 1.
     scale = (G[0] / shape[0], G[1] / shape[1])
 
     def flow_at(t):
-        """RAFT flow (geo grid, px per geometry step) for the step whose start geometry frame is nearest <= t."""
+        """RAFT flow (geo grid, px per geometry step) for the step whose start geometry frame is nearest <= t,
+        with dt = native frames spanned by that step (audit I-01: steps are 1..7 frames, so every flow feature is
+        divided by dt and multiplied by fps -> normalised width per second)."""
         if flows is None or len(S_idx) < 2:
-            return None, None
+            return None, None, 1
         i = int(np.searchsorted(S_idx, t, side="right") - 1)
         i = min(max(i, 0), len(flows) - 1)
         if abs(int(S_idx[i]) - t) > int(M.get("geo_max_gap", 6)):
-            return None, None
-        return np.asarray(flows[i], np.float32), i
+            return None, None, 1
+        return np.asarray(flows[i], np.float32), i, max(int(S_idx[i + 1]) - int(S_idx[i]), 1)
 
     def mask_geo(mask):
         import cv2
@@ -138,13 +140,16 @@ def candidates_and_context(P: dict, cfg: dict, W_b: float = 1.0, W_a: float = 1.
             continue
         v = vis[k]
         runs = present_runs(v)
-        others = [j for j in range(len(tracks)) if j != k]
+        others_all = [j for j in range(len(tracks)) if j != k]
         same = [j for j in by_prompt[tr["prompt"]] if j != k]
 
         def context(kind, t, ref_t, loc, box_ref, gap):
             """kind D/A/R; t = candidate frame; ref_t = last (D/R) or first (A) visible frame; loc = mask at ref_t;
             gap = (g0, g1) absent run frames [g0, g1)."""
             f = {}
+            # audit I-06: an unmerged duplicate of the same object (same noun, covering the reference mask) is not an
+            # occluder; it is identity evidence (same_noun_* features)
+            others = [j for j in others_all if not (j in same and _iou_cover(loc, tracks[j]["masks"].get(ref_t)) > 0.5)]
             pre = range(max(0, ref_t - wb), ref_t + 1) if kind != "A" else range(max(0, t - wb), t)
             post = range(t, min(T, t + wa)) if kind != "A" else range(t, min(T, t + wa))
             # --- spatial
@@ -202,18 +207,19 @@ def candidates_and_context(P: dict, cfg: dict, W_b: float = 1.0, W_a: float = 1.
             # --- RAFT flow (geometry grid): object flow before the event, outward component, camera flow, relative
             # flow of the occluder region toward the object
             f["flow_mag_pre"], f["flow_out_pre"], f["cam_flow"], f["rel_flow_occ"], f["flow_missing"] = 0.0, 0.0, 0.0, 0.0, 1.0
-            fl, fi = flow_at(g_unocc)
+            fl, fi, dt = flow_at(g_unocc)
+            fs = fps / dt / max(G[1], 1)                         # geo px per step -> normalised width per second
             if fl is not None and v[g_unocc]:
                 mg = mask_geo(m_unocc)
                 if mg.sum() >= 4:
                     of = fl[mg]                                  # (n, 2) dx, dy in geo px
                     mean_of = of.mean(0)
                     f["flow_missing"] = 0.0
-                    f["flow_mag_pre"] = float(np.linalg.norm(mean_of) / max(G[1], 1) * fps / max(S_idx[1] - S_idx[0], 1))
-                    f["cam_flow"] = float(np.median(np.linalg.norm(fl.reshape(-1, 2), axis=1)) / max(G[1], 1))
+                    f["flow_mag_pre"] = float(np.linalg.norm(mean_of) * fs)
+                    f["cam_flow"] = float(np.median(np.linalg.norm(fl.reshape(-1, 2), axis=1)) * fs)
                     c_ = np.array(np.nonzero(mg)).mean(1)[::-1] / np.array([G[1], G[0]])   # normalised x, y
                     dirs = {"l": (-mean_of[0], c_[0]), "r": (mean_of[0], 1 - c_[0]), "t": (-mean_of[1], c_[1]), "b": (mean_of[1], 1 - c_[1])}
-                    f["flow_out_pre"] = float(min(dirs.values(), key=lambda x: x[1])[0] / max(G[1], 1))
+                    f["flow_out_pre"] = float(min(dirs.values(), key=lambda x: x[1])[0] * fs)
                     if occ_j is not None:
                         om = tracks[occ_j]["masks"].get(tt0)
                         if om is not None:
@@ -223,7 +229,7 @@ def candidates_and_context(P: dict, cfg: dict, W_b: float = 1.0, W_a: float = 1.
                                 oc_c = np.array(np.nonzero(og)).mean(1)[::-1]
                                 to_obj = (np.array(np.nonzero(mg)).mean(1)[::-1] - oc_c)
                                 to_obj = to_obj / (np.linalg.norm(to_obj) + 1e-6)
-                                f["rel_flow_occ"] = float(np.dot(oc_f - mean_of, to_obj) / max(G[1], 1))
+                                f["rel_flow_occ"] = float(np.dot(oc_f - mean_of, to_obj) * fs)
             # --- temporal
             f["run_len_pre"] = 0.0
             for s_, e_ in runs:
@@ -236,8 +242,12 @@ def candidates_and_context(P: dict, cfg: dict, W_b: float = 1.0, W_a: float = 1.
                 f["t_return"] = (ret[0] - t) / fps if ret else W_a
             else:
                 f["returns_post"], f["t_return"] = 0.0, 0.0
-            key = (tr["obj_id"], "vanish" if kind != "A" else "appear", gap[0] if kind != "A" else t)
-            rs = recheck.get(key)
+            rk, rf = ("vanish" if kind != "A" else "appear"), (gap[0] if kind != "A" else t)
+            rs = recheck.get((tr["obj_id"], rk, rf))
+            if rs is None:                                       # audit I-03: pipeline keys runs on area > 0
+                near = [(abs(int(kf) - rf), val) for (oid, kk, kf), val in recheck.items()
+                        if oid == tr["obj_id"] and kk == rk and abs(int(kf) - rf) <= 2]
+                rs = min(near)[1] if near else None
             f["reseg_missing"] = float(rs is None)
             f["reseg_max"] = float(rs) if rs is not None else 0.5
             # --- relational
@@ -284,7 +294,10 @@ def candidates_and_context(P: dict, cfg: dict, W_b: float = 1.0, W_a: float = 1.
                         f["same_noun_start_dist"] = min(f["same_noun_start_dist"], dist)
             f["same_noun_overlap_gap"] = float(any(_iou_cover(loc, tracks[j]["masks"].get(tt)) > 0.3 for j in same for tt in (range(gap[0], min(gap[1], gap[0] + wa)) if gap else [])))
             ls = tr.get("link_score")
-            f["relinked_near"] = float(ls is not None and np.nanmin(ls[max(0, t - 2):t + 3]) < 1.0) if ls is not None else 0.0
+            f["relinked_near"] = 0.0
+            if ls is not None:                                   # audit I-05: the link moment, not the merged segment
+                starts = [s_ for s_, _ in present_runs(np.asarray(ls) < 1.0)]
+                f["relinked_near"] = float(any(abs(s_ - t) <= 2 for s_ in starts))
             f["n_same_noun_alive"] = float(sum(vis[j][t] for j in same))
             f["area_ref"] = float(tr["area"][ref_t])
             if kind == "A":
@@ -303,7 +316,8 @@ def candidates_and_context(P: dict, cfg: dict, W_b: float = 1.0, W_a: float = 1.
                     out.append(dict(track=k, prompt=tr["prompt"], obj_id=tr["obj_id"], kind="D", t=e / fps,
                                     t_c=e / fps, t_v=e / fps, **f))
                     # R candidate: explained start, overlap released later while still absent
-                    ov = [_iou_cover(loc, _union_at(tracks, others, tt, shape)) for tt in range(e, nxt)]
+                    occ_set = [j for j in others_all if not (j in same and _iou_cover(loc, tracks[j]["masks"].get(e - 1)) > 0.5)]
+                    ov = [_iou_cover(loc, _union_at(tracks, occ_set, tt, shape)) for tt in range(e, nxt)]
                     if ov and ov[0] > 0.3:
                         for q, o in enumerate(ov):
                             if o < 0.1 and e + q + wa <= nxt:
@@ -340,27 +354,42 @@ def cause_label(f: dict) -> str:
     return "other"
 
 
-def match_gt(cands: list[dict], gts: list, synonyms: dict, tol: float = 0.5, unk_tol: float = 1.0) -> list[str]:
-    """gts: [(t0, t1, patterns, nouns)] of the video (empty for CN). Returns per-candidate label:
-    'violation' (noun + time + kind match), 'unknown' (near an expert time but no match), 'normal'."""
+def match_gt(cands: list[dict], gts: list, synonyms: dict, tol: float = 0.5, unk_tol: float = 1.0,
+             return_idx: bool = False):
+    """gts: [(t0, t1, patterns, nouns)] of the video (empty for CN). Per-candidate label:
+    'violation' = the ONE representative candidate of an expert event (noun + time + kind match; nearest in time,
+    D preferred over R; audit I-04), 'unknown' = other matches of that event, candidates within unk_tol of an expert
+    time, and every candidate near an event whose noun could not be extracted, 'normal' otherwise.
+    return_idx: also return per-candidate gt_idx (-1 if none) and n_match (candidates that matched that event:
+    instance ambiguity record)."""
     from .eval.rave import norm_noun
-    labels = []
-    for c in cands:
-        lab = "normal"
-        noun = norm_noun(c["prompt"])
-        grp = synonyms.get(noun, noun)
-        for (t0, t1, pats, nouns) in gts:
+    n = len(cands)
+    labels, gt_idx, n_match = ["normal"] * n, [-1] * n, [0] * n
+    for gi, (t0, t1, pats, nouns) in enumerate(gts):
+        matches = []
+        for ci, c in enumerate(cands):
             near = (t0 - tol) <= c["t_c"] <= (t1 + tol) or (t0 - tol) <= c["t_v"] <= (t1 + tol)
             near_u = (t0 - unk_tol) <= c["t_c"] <= (t1 + unk_tol)
             kind_ok = ("V1" in pats and c["kind"] in ("D", "R")) or ("V2" in pats and c["kind"] == "A")
-            noun_ok = (not nouns) or noun in nouns or grp in {synonyms.get(n, n) for n in nouns}
+            noun = norm_noun(c["prompt"])
+            grp = synonyms.get(noun, noun)
+            noun_ok = bool(nouns) and (noun in nouns or grp in {synonyms.get(x, x) for x in nouns})
             if near and kind_ok and noun_ok:
-                lab = "violation"
-                break
-            if near_u:
-                lab = "unknown"
-        labels.append(lab)
-    return labels
+                matches.append((c["kind"] != "D", abs(c["t_v"] - t0), ci))
+            elif near_u and labels[ci] == "normal":
+                labels[ci] = "unknown"
+        if not matches:
+            continue
+        matches.sort()
+        rep = matches[0][2]
+        for _, _, ci in matches:
+            n_match[ci] = len(matches)
+            if ci == rep:
+                if labels[ci] != "violation":
+                    labels[ci], gt_idx[ci] = "violation", gi
+            elif labels[ci] != "violation":
+                labels[ci] = "unknown"
+    return (labels, gt_idx, n_match) if return_idx else labels
 
 
 def gt_all_patterns(S, ids) -> dict:
