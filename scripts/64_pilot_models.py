@@ -55,14 +55,14 @@ ORACLE_MODELS = ["history_only", "diag_gauss", "shrink_gauss", "gmm", "supervise
                  "supervised_history", "missing_only"]
 ORACLE_PAIRS = [("supervised", "supervised_vis"), ("supervised", "supervised_history"), ("supervised", "missing_only"),
                 ("supervised", "shrink_gauss"), ("mlp", "supervised"), ("mlp", "supervised_vis")]
-LABEL_COLS = ["statement_hash", "gt_idx", "gt_t0", "gt_t1", "direction", "gt_n_tracks", "ambiguous", "neg_type",
-              "transition_within_0_5s", "ref_offset_s", "ref_missing", "cause", "label"]      # never model inputs
+LABEL_COLS = ["gt_idx", "gt_t0", "gt_t1", "direction", "gt_n_tracks", "ambiguous", "neg_type",
+              "transition_within_0_5s", "transition_offset_s", "ref_offset_s", "duration_s", "noun_key", "ref_missing", "cause", "label"]      # never model inputs
 CTX = dict(table="candidates", feats=FEATURES, groups=GROUPS, bits=MISSING_BITS, history=HISTORY, sets=FEATURE_SETS)
 
 
 def use_table(table):
-    if table == "oracle":
-        CTX.update(table="oracle", feats=ORACLE_FEATURES, groups=ORACLE_GROUPS, bits=ORACLE_MISSING_BITS,
+    if table.startswith("oracle"):
+        CTX.update(table=table, feats=ORACLE_FEATURES, groups=ORACLE_GROUPS, bits=ORACLE_MISSING_BITS,
                    history=[f for f in HISTORY if f in ORACLE_FEATURES], sets=ORACLE_FEATURE_SETS)
         REAL["supervised_vis"] = "supervised"
         assert not set(LABEL_COLS) & set(ORACLE_FEATURES + DINO_FEATURES), "label information among the model inputs"
@@ -152,7 +152,7 @@ def main():
     p.add_argument("--allow-vm-leak", action="store_true", help="report M2/M4 although the e3 VideoMAE logits are in-sample on dev (audit I-02)")
     a, cfg = setup(p)
     use_table(a.table)
-    ORC = a.table == "oracle"
+    ORC = a.table.startswith("oracle")          # oracle | oracle_matched (70 --matched)
     commit = git_commit()
     pd_ = work_dir(cfg, "pilot")
     df = pd.read_pickle(pd_ / f"{a.table}_{a.split}.pkl")

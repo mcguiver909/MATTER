@@ -76,18 +76,18 @@ def main():
     if mf.exists():
         M = pd.read_csv(mf)
         g = M.groupby("model")
-        if a.table == "oracle":
+        if a.table.startswith("oracle"):
             L += ["Table `oracle` = **GT-time-conditioned verification**: the expert noun selects the track and the expert time t*; no visibility "
                   "transition is required. `vs_cn` = vs **cn_hard** (real visibility transitions in CN videos). cn_easy = random time on CN tracks, "
                   "p_weak = same P track >= 2 s from any expert time (weak negative). `transition1/0` = the same comparison inside rows with / "
                   "without a visibility change within +-0.5 s (cn_hard / cn_easy controls), `transition_matched` = both strata pooled. Heads are "
                   "trained on violation vs all CN rows (hard + easy).", ""]
         cols = (["auroc_viol_vs_cn", "ap_viol_vs_cn", "auroc_viol_vs_cn_easy", "auroc_viol_vs_p_weak", "auroc_transition1", "auroc_transition0",
-                 "auroc_transition_matched"] if a.table == "oracle" else []) + ["auroc_viol_vs_cn", "ap_viol_vs_cn", "auroc_viol_vs_normalP", "recall_viol_at_tau", "fp_rate_occlusion_return",
+                 "auroc_transition_matched"] if a.table.startswith("oracle") else []) + ["auroc_viol_vs_cn", "ap_viol_vs_cn", "auroc_viol_vs_normalP", "recall_viol_at_tau", "fp_rate_occlusion_return",
                 "fp_rate_exit", "fp_rate_carried", "fp_rate_tracker_miss", "auroc_viol_vs_occlusion_return", "auroc_viol_vs_tracker_miss",
                 "rel_auroc_correct"]
         cols = [c for c in dict.fromkeys(cols) if c in M]
-        missing_models = [m for m in ("videomae_window", "supervised_plus_vm") if m not in set(M.model) and a.table != "oracle"]
+        missing_models = [m for m in ("videomae_window", "supervised_plus_vm") if m not in set(M.model) and not a.table.startswith("oracle")]
         if missing_models:
             L += ["M2/M4 (" + ", ".join(missing_models) + "): NOT RUN — the e3 VideoMAE checkpoint was trained on these videos (audit I-02); a fair window comparison needs scene-fold retraining.", ""]
         L += ["Evaluation names: **Candidate-conditioned verification** (auto candidates matched to expert noun+time; depends on "
@@ -122,12 +122,12 @@ def main():
         pos_ok = (n_pos is None) or (n_pos >= MIN_POS)
         gen = M.groupby(["model"])["auroc_viol_vs_cn"].mean() if "auroc_viol_vs_cn" in M else pd.Series(dtype=float)
         verdict["[core] G-A context valid (supervised > type_len_only & missing_only & supervised_history by 0.05)"] = pos_ok and v("supervised", "auroc_viol_vs_cn") > np.nanmax([v(b_, "auroc_viol_vs_cn") for b_ in ("type_len_only", "missing_only", "supervised_history")]) + 0.05
-        if a.table != "oracle":
+        if not a.table.startswith("oracle"):
             verdict["[core] G-D occlusion FP lower than rules at equal tau, recall not lower (supervised)"] = pos_ok and (v("supervised", "fp_rate_occlusion_return") < v("rule_v1b", "fp_rate_occlusion_return")) and (v("supervised", "recall_viol_at_tau") >= v("rule_v1b", "recall_viol_at_tau"))
         verdict["[core] G-E tracker-miss separable (supervised, within 0.1 of occlusion)"] = pos_ok and v("supervised", "auroc_viol_vs_tracker_miss") >= v("supervised", "auroc_viol_vs_occlusion_return") - 0.1
         verdict["[core] G-F no missingness shortcut (missing_only < supervised - 0.1)"] = pos_ok and v("missing_only", "auroc_viol_vs_cn") < v("supervised", "auroc_viol_vs_cn") - 0.1
         verdict["[comparison] G-B density within 0.05 of supervised"] = pos_ok and v("shrink_gauss", "auroc_viol_vs_cn") >= v("supervised", "auroc_viol_vs_cn") - 0.05
-        if a.table != "oracle":
+        if not a.table.startswith("oracle"):
             verdict["[extension] G-C automatic candidate recall >= 0.5"] = v("supervised", "candidate_recall") >= 0.5
         if not pos_ok:
             L += [f"**INSUFFICIENT SAMPLE: {n_pos} violation candidates (< {MIN_POS}). Model numbers above are not performance evidence; "
