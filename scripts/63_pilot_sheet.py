@@ -5,22 +5,58 @@
 Sampling (stratified, model-score-free): violation-labelled candidates (P, expert-matched), 'unknown' (near an expert
 time), and normals from CN *and* P/HN, spread over heuristic causes (occlusion_return, occlusion_noreturn, exit,
 carried, tracker_miss, container, other) and kinds (D/A/R). Where possible a normal candidate is drawn from the same
-scene as a sampled violation (matched pairs). Writes <work>/pilot/sheet_<split>.csv with columns:
-  sheet_id, video_id, video_path, scene, generator, subset, kind, prompt, obj_id, t, t_c, t_v, window_start, window_end,
-  stratum, annotator, human_cause, human_time, human_object_ok, human_confidence, notes
+scene as a sampled violation (matched pairs).
+
+Blind by construction (audit I-17). Three files in <work>/pilot/:
+  sheet_<split>.csv      annotator A: sheet_id, video_id, cand_id, kind, t, figure + empty answer columns
+  sheet_<split>_B.csv    annotator B: the same columns for a random 20% of the rows (Cohen's kappa in 66)
+  sheet_<split>_key.csv  cand_id -> track, stratum, subset, generator, label, heuristic cause. NOT for annotators.
+and <work>/pilot/sheet_<split>/<cand_id>.png: frames around the event with the target object outlined.
+No subset, generator, stratum, label, heuristic cause or model score appears in the annotator files or figures.
+Existing sheets are never overwritten (they may hold answers).
 human_cause vocabulary: real_vanish, real_appear, occlusion_return, exit_frame, carried_by_hand, into_container,
-  segmentation_failure, id_switch, occlusion_no_return, unobservable, other. The model scores are NOT in the sheet.
+  segmentation_failure, id_switch, occlusion_no_return, unobservable, other.
 """
 from __future__ import annotations
+import hashlib
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from _common import parser, setup, videos  # noqa: E402
+from _common import parser, setup, videos, load_raw, pmap  # noqa: E402
 from matter.config import work_dir  # noqa: E402
+from matter.pilot_viz import overlay  # noqa: E402
 
 CAUSES = ["occlusion_return", "occlusion_noreturn", "exit", "carried", "tracker_miss", "container", "other"]
+
+
+def figure(job, cfg, raw, out_dir):
+    """Two rows: the whole frame with the target outlined, and the same frames without any drawing."""
+    import matplotlib; matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matter.video import read_frames
+    P = load_raw(cfg, raw, job["video_id"])
+    frames, _, _, _ = read_frames(job["video_path"])
+    fps, n = float(P["fps"]), min(int(P["n_native"]), len(frames))
+    tr = P["tracks"][job["track"]]
+    t = int(round(job["t"] * fps))
+    seen = np.array(sorted(tr["masks"]))
+    ref = seen[seen >= t][0] if job["kind"] == "A" and (seen >= t).any() else seen[seen < t][-1] if (seen < t).any() else seen[0]
+    ds = [-1, -0.5, -2 / fps, 0, 0.5, 1]
+    fig, ax = plt.subplots(2, len(ds), figsize=(22, 8))
+    for i, d in enumerate(ds):
+        f = int(np.clip(t + round(d * fps), 0, n - 1))
+        img = overlay(frames[f], [tr["masks"].get(f)], [(230, 60, 50)], alpha=0.25)
+        if tr["masks"].get(f) is None:
+            img = overlay(img, [tr["masks"][ref]], [(255, 200, 0)], alpha=0.08)
+        ax[0, i].imshow(img); ax[1, i].imshow(frames[f])
+        ax[0, i].set_title(f"{f / fps:.2f} s" + (" (event)" if d == 0 else ""), fontsize=10)
+    for x in ax.ravel():
+        x.axis("off")
+    fig.suptitle(f"{job['cand_id']}  object: {job['prompt']}  (red = tracked mask; yellow = {'first' if job['kind'] == 'A' else 'last'} tracked location while the mask is absent)", fontsize=11)
+    fig.tight_layout(); fig.savefig(Path(out_dir) / f"{job['cand_id']}.png", dpi=80); plt.close(fig)
 
 
 def main():
@@ -29,6 +65,9 @@ def main():
     p.add_argument("--n", type=int, default=100)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--prefer-val", action="store_true")
+    p.add_argument("--raw", default="raw")
+    p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--no-figures", action="store_true")
     a, cfg = setup(p)
     rng = np.random.default_rng(a.seed)
     df = pd.read_pickle(work_dir(cfg, "pilot") / f"candidates_{a.split}.pkl")
@@ -65,19 +104,30 @@ def main():
         if len(ch) < quota[key]:
             rest = pool.drop(ch.index, errors="ignore")
             ch = pd.concat([ch, rest.sample(min(quota[key] - len(ch), len(rest)), random_state=a.seed)])
-        picks.append(ch.head(quota[key]).assign(stratum=f"{key}:{cause}" if False else key))
+        picks.append(ch.head(quota[key]).assign(stratum=key))
     sheet = pd.concat(picks).sample(frac=1, random_state=a.seed).reset_index(drop=True)
-    out = pd.DataFrame(dict(
-        sheet_id=np.arange(1, len(sheet) + 1), video_id=sheet.video_id,
-        video_path=sheet.video_id.map(lambda v: V.loc[v, "video_path"] if v in V.index and "video_path" in V else ""),
-        scene=sheet.scene, generator=sheet.model, subset=sheet.subset, kind=sheet.kind, prompt=sheet.prompt,
-        obj_id=sheet.obj_id, t=sheet.t.round(2), t_c=sheet.t_c.round(2), t_v=sheet.t_v.round(2),
-        window_start=(sheet.t - 1.0).clip(lower=0).round(2), window_end=(sheet.t_c + 1.0).round(2),
-        stratum=sheet.stratum, heuristic_cause_hidden=sheet.cause,   # keep for analysis; hide this column when annotating
-        annotator="", human_cause="", human_time="", human_object_ok="", human_confidence="", notes=""))
-    f = work_dir(cfg, "pilot") / f"sheet_{a.split}.csv"
-    out.to_csv(f, index=False)
-    print(out.stratum.value_counts().to_string()); print("wrote", f, "(drop column heuristic_cause_hidden before annotating)")
+    pd_ = work_dir(cfg, "pilot")
+    sheet["cand_id"] = [hashlib.sha1(f"{r.video_id}|{r.track}|{r.kind}|{r.t:.4f}".encode()).hexdigest()[:10] for r in sheet.itertuples()]
+    assert sheet.cand_id.is_unique
+    fig_dir = work_dir(cfg, "pilot", f"sheet_{a.split}")
+    jobs = [dict(video_id=r.video_id, cand_id=r.cand_id, track=int(r.track), kind=r.kind, t=float(r.t), t_c=float(r.t_c), prompt=r.prompt,
+                 video_path=V.loc[r.video_id, "video_path"]) for r in sheet.itertuples()]
+    if not a.no_figures:
+        for j_, _, err in pmap(partial(figure, cfg=cfg, raw=a.raw, out_dir=str(fig_dir)), jobs, a.workers, every=25):
+            if err:
+                print(f"FAILED {j_['cand_id']}\n{err}", flush=True)
+    A = pd.DataFrame(dict(sheet_id=np.arange(1, len(sheet) + 1), video_id=sheet.video_id, cand_id=sheet.cand_id, kind=sheet.kind, t=sheet.t.round(2),
+                          figure=[f"sheet_{a.split}/{c}.png" for c in sheet.cand_id], annotator="", human_cause="", human_time="",
+                          human_object_ok="", human_confidence="", notes=""))
+    B = A.sample(frac=0.2, random_state=a.seed).sort_values("sheet_id")
+    key = sheet[["cand_id", "video_id", "track", "kind", "t", "t_c", "t_v", "prompt", "obj_id", "scene", "split", "subset", "stratum", "label"]].assign(
+        generator=sheet.model, heuristic_cause=sheet.cause)
+    for name, d in ((f"sheet_{a.split}.csv", A), (f"sheet_{a.split}_B.csv", B), (f"sheet_{a.split}_key.csv", key)):
+        if (pd_ / name).exists():
+            print("kept existing", pd_ / name)
+        else:
+            d.to_csv(pd_ / name, index=False); print("wrote", pd_ / name, len(d))
+    print(sheet.stratum.value_counts().to_string())
 
 
 if __name__ == "__main__":

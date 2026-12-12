@@ -651,15 +651,31 @@ def selective_metrics(df: pd.DataFrame, s: np.ndarray, r: np.ndarray, tau: float
 
 
 def evidence_record(row: pd.Series) -> dict:
-    """Human-readable evidence for one candidate (no decision): which explanations the context supports."""
+    """Human-readable evidence for one row (no decision): which explanations the context supports. Quantities that are
+    undefined for the row's table (oracle rows have no re-segmentation / return time) are None."""
+    def g(c, conv=float):
+        return conv(row[c]) if c in row.index and pd.notna(row[c]) else None
     return dict(
-        occlusion=dict(overlap_at=float(row.ov_at), nearer_surface=bool(row.occ3d_front), approaching=float(row.occluder_approach),
+        occlusion=dict(overlap_at=g("ov_at"), nearer_surface=g("occ3d_front", bool), approaching=g("occluder_approach"),
                        depth_observed=not bool(row.depth_missing)),
-        frame_exit=dict(border_dist=float(row.border_dist), outward_motion=float(row.outward_motion)),
-        relocation=dict(same_noun_started_nearby=bool(row.same_noun_start_post), dist=float(row.same_noun_start_dist)),
-        interaction=dict(hand_overlap_pre=float(row.hand_ov_pre), co_motion=float(row.comotion), in_container=bool(row.container_pre)),
-        tracking=dict(reseg_found=float(row.reseg_max) if not row.reseg_missing else None, same_noun_overlap=bool(row.same_noun_overlap_gap),
-                      relinked=bool(row.relinked_near)),
-        post=dict(returned=bool(row.returns_post), t_return=float(row.t_return), free_space=float(row.free_post)),
+        frame_exit=dict(border_dist=g("border_dist"), outward_motion=g("outward_motion")),
+        relocation=dict(same_noun_started_nearby=g("same_noun_start_post", bool), dist=g("same_noun_start_dist")),
+        interaction=dict(hand_overlap_pre=g("hand_ov_pre"), co_motion=g("comotion"), in_container=g("container_pre", bool)),
+        tracking=dict(reseg_found=None if row.get("reseg_missing", 1) else g("reseg_max"), same_noun_overlap=g("same_noun_overlap_gap", bool),
+                      relinked=g("relinked_near", bool)),
+        post=dict(returned=g("returns_post", bool), t_return=g("t_return"), free_space=g("free_post"), visible_share=g("vis_post_frac")),
         reliability=float(evidence_reliability(pd.DataFrame([row]))[0]),
     )
+
+
+def contributions(model: "PilotModel", df: pd.DataFrame) -> tuple[np.ndarray, str]:
+    """Per-feature contribution to the logit, (n, d), and its name: coef x z (exact for the logistic head) or
+    gradient x input at the row (first-order, MLP; integrated gradients are NOT implemented)."""
+    Z = model._X(df)
+    if model.name == "mlp":
+        T = model.mlp.torch
+        x = T.tensor(Z, dtype=T.float32, requires_grad=True)
+        model.mlp.net(x).sum().backward()
+        return (x.grad * x).detach().numpy(), "gradient x input"
+    assert model.coef is not None, "no per-feature contribution for density / rule models"
+    return Z * model.coef, "coef x z"
