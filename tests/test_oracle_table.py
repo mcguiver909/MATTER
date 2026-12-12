@@ -45,7 +45,8 @@ def test_matched_sample_keeps_generator_direction_mix():
 def test_oracle_schema_has_no_label_columns():
     M = load("64_pilot_models.py")
     M.use_table("oracle")
-    for m in M.ORACLE_MODELS:
+    assert "type_len_only" in M.ORACLE_MODELS                              # nuisance baseline: may see the direction, by design
+    for m in set(M.ORACLE_MODELS) - {"type_len_only"}:
         assert not set(M.feats_for(m)) & set(M.LABEL_COLS + ["is_D", "is_A", "kind"]), m
     M.CTX.update(table="candidates", feats=M.FEATURES, groups=M.GROUPS, bits=M.MISSING_BITS, history=M.HISTORY, sets=M.FEATURE_SETS)
 
@@ -77,3 +78,47 @@ def test_bootstrap_copies_are_distinct_videos():
         assert d.video_id.nunique() == sum(n[x] for x in d.attrs["picks"])
         return 1.0
     assert scene_bootstrap(df, np.zeros(3), fn, n=20, scenes=["a", "b", "c"], with_copies=True)[0] == 1.0
+
+
+def change_tables(n_pos=60, n_pool=4000):
+    rng = np.random.default_rng(1)
+
+    def t(n, spread):
+        miss = rng.random(n) < 0.2
+        return pd.DataFrame(dict(video_id=rng.integers(0, 400, n).astype(str), noun_key=rng.choice(["cup", "egg"], n), t=rng.uniform(0, 8, n),
+                                 model=rng.choice(["a", "b"], n), direction=rng.choice(["vanish", "appear"], n), area_missing=miss.astype(float), box_missing=0.0,
+                                 area_ratio_post_pre=np.where(miss, 1.0, np.exp(rng.normal(0, spread, n))), box_jump=np.where(rng.random(n) < 0.7, 0.0, rng.exponential(0.01, n))))
+    return t(n_pos, 0.4), t(n_pool, 0.15)
+
+
+def test_cn_change_matches_the_violation_strata():
+    from matter.pilot import auroc
+    M = load("70_oracle_context.py")
+    pos, pool = change_tables()
+    out, short = M.sample_change(pool, pos, 0)
+    want = M.change_cells(pos, pos).value_counts() * M.CHANGE_PER_POS
+    got = out.cell.value_counts().reindex(want.index, fill_value=0)
+    assert (got <= want).all() and len(out) + short == want.sum() and set(out.cell) <= set(want.index)
+    assert len(out) >= 2 * len(pos)
+    for _, g in out.groupby(["video_id", "noun_key"]):
+        assert len(g) <= M.CHANGE_PER_KEY and (np.diff(np.sort(g.t)) >= M.CHANGE_GAP_S).all()
+    y = np.r_[np.ones(len(pos)), np.zeros(len(out))]
+    spread = lambda d: np.abs(np.log(d.area_ratio_post_pre)).to_numpy()
+    raw = auroc(np.r_[np.ones(len(pos)), np.zeros(len(pool))], np.r_[spread(pos), spread(pool)])
+    assert raw > 0.65 and abs(auroc(y, np.r_[spread(pos), spread(out)]) - 0.5) < 0.1
+
+
+def test_strata_hold_the_transition_constant():
+    from matter.pilot import auroc, oracle_metrics, stratum_mask
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(dict(label=["violation"] * 40 + ["normal"] * 160, neg_type=[""] * 40 + ["cn_hard"] * 40 + ["cn_change"] * 60 + ["cn_easy"] * 40 + ["p_weak"] * 20,
+                           transition_within_0_5s=[1.0] * 10 + [0.0] * 30 + [1.0] * 40 + [0.0] * 60 + [1.0] * 10 + [0.0] * 30 + [0.0] * 20))
+    s = 1 - df.transition_within_0_5s.to_numpy()                       # the shortcut itself as a score
+    hard = df.label.eq("violation") | df.neg_type.eq("cn_hard")
+    assert auroc(df.label[hard] == "violation", s[hard]) > 0.85
+    m = oracle_metrics(df, s)
+    assert m["auroc_T"] == m["auroc_N"] == m["auroc_Neasy"] == 0.5
+    assert (m["n_viol_T"], m["n_ctrl_T"], m["n_viol_N"], m["n_ctrl_N"], m["n_ctrl_Neasy"]) == (10, 40, 30, 60, 30)
+    for k in ("T", "N", "Neasy"):
+        assert df.transition_within_0_5s[stratum_mask(df, k)].nunique() == 1
+    assert np.isfinite(oracle_metrics(df, rng.normal(size=len(df)))["ap_T"])

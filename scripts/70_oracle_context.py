@@ -12,6 +12,11 @@ Rows (all through matter.context.context_at: same function, same windows):
   cn_easy    CN videos, one random visible time per judged track. Easy control, reported apart.
   p_weak     the track of a violation at a random visible time >= 2 s from every expert time of that video. WEAK
              negative (nobody verified it), reported apart.
+  cn_change  CN videos, no visibility change within +-0.5 s: the control of the violations WITHOUT a transition (stratum N).
+             Times are drawn from the relative times of those violations, the track with the same pick_track rule; rows are
+             sampled so that generator x direction x area_ratio_post_pre bin x box_jump bin has the counts of the stratum-N
+             violations (3 per violation where the cell has enough; at most 3 per (video, noun), >= 1 s apart). The same
+             rows enter both tables. These two features are therefore uninformative in stratum N BY CONSTRUCTION.
 cn_hard and cn_easy are sampled so that their generator x direction mix equals that of the violations (at most 5 per
 violation): neither the generator nor the direction can separate the classes.
 --matched (controlled version, writes oracle_matched_<split>.pkl; needs the base table, whose violations it reuses). The base
@@ -41,10 +46,12 @@ from _common import parser, setup, videos, smoke_subset, load_raw, pmap, EVAL_SU
 from matter.config import work_dir  # noqa: E402
 from matter.context import (_prepare, candidates_and_context, context_at, cause_label, gt_all_patterns, judged,  # noqa: E402
                             ORACLE_FEATURES)
+from matter.context import visibility_at  # noqa: E402
 from matter.eval.rave import load_synonyms, norm_noun  # noqa: E402
 
 MAX_PER_POS = 5
 WEAK_GAP_S = 2.0
+CHANGE_PER_POS, CHANGE_DRAWS, CHANGE_PER_KEY, CHANGE_GAP_S = 3, 24, 3, 1.0
 
 
 def _grp(ns, syn):
@@ -148,6 +155,71 @@ def matched_sample(neg: pd.DataFrame, pos: pd.DataFrame, seed: int, unique=None)
     return pd.concat(out) if out else neg.iloc[0:0], r
 
 
+def change_pool(job, cfg, raw, syn, seed, rel_t):
+    """Candidate (noun, time, direction) pairs of one CN video without a visibility change within +-0.5 s."""
+    vid = job[0]
+    P = load_raw(cfg, raw, vid)
+    E = _prepare(P, cfg) if P is not None else None
+    if E is None:
+        return []
+    rng = np.random.default_rng([seed + 1, zlib.crc32(str(vid).encode())])
+    out = []
+    for noun in sorted({norm_noun(tr["prompt"]) for tr in P["tracks"] if judged(tr)}):
+        for f in sorted({int(np.clip(round(r * E.T), 0, E.T - 1)) for r in rng.choice(rel_t, CHANGE_DRAWS)}):
+            for d in ("vanish", "appear"):
+                k, n = pick_track(E, {noun}, f, d, syn)
+                if k is None or not (E.vis[k][:f + 1] if d == "vanish" else E.vis[k][f:]).any():     # no reference frame
+                    continue
+                v = visibility_at(E, k, f)
+                if v["transition_within_0_5s"] == 0:
+                    out.append(dict(video_id=vid, noun_key=noun, track=k, gt_n_tracks=n, f=f, t=f / E.fps, direction=d,
+                                    **{c: v[c] for c in ("area_ratio_post_pre", "area_missing", "box_jump", "box_missing")}))
+    return out
+
+
+def change_cells(d: pd.DataFrame, ref: pd.DataFrame) -> pd.Series:
+    """Stratum label: generator | direction | area-ratio bin | box-jump bin; edges from ref (the stratum-N violations)."""
+    e = np.quantile(ref.loc[ref.area_missing == 0, "area_ratio_post_pre"], [0.1, 0.25, 0.75, 0.9])
+    j = ref.loc[(ref.box_missing == 0) & (ref.box_jump > 1e-6), "box_jump"]
+    je = [1e-6] + ([float(j.median())] if len(j) else [])
+    a = np.where(d.area_missing == 1, -1, np.searchsorted(e, d.area_ratio_post_pre))
+    b = np.where(d.box_missing == 1, -1, np.searchsorted(je, d.box_jump))
+    return d.model.astype(str) + "|" + d.direction + "|a" + pd.Series(a, d.index).astype(str) + "|b" + pd.Series(b, d.index).astype(str)
+
+
+def sample_change(pool: pd.DataFrame, pos: pd.DataFrame, seed: int) -> tuple[pd.DataFrame, int]:
+    """Up to CHANGE_PER_POS controls per violation in every cell; scarcest cells first. Returns (rows, shortfall)."""
+    pool = pool.assign(cell=change_cells(pool, pos)).sample(frac=1, random_state=seed)
+    want = change_cells(pos, pos).value_counts() * CHANGE_PER_POS
+    have = pool.cell.value_counts().reindex(want.index, fill_value=0)
+    by, used, out, short = dict(tuple(pool.groupby("cell"))), {}, [], 0
+    for c in (have / want).sort_values(kind="stable").index:
+        n = 0
+        for r in (by[c].itertuples() if c in by else ()):
+            if n == want[c]:
+                break
+            u = used.setdefault((r.video_id, r.noun_key), [])
+            if len(u) < CHANGE_PER_KEY and all(abs(r.t - x) >= CHANGE_GAP_S for x in u):
+                u.append(r.t); out.append(r.Index); n += 1
+        short += int(want[c] - n)
+    return pool.loc[out], short
+
+
+def change_rows(job, cfg, raw):
+    """Full context rows of the selected cn_change pairs of one video."""
+    vid, sel = job
+    P = load_raw(cfg, raw, vid)
+    E = _prepare(P, cfg)
+    rows = []
+    for r in sel:
+        tr, t = P["tracks"][r["track"]], r["f"] / E.fps
+        rows.append(dict(video_id=vid, track=r["track"], prompt=tr["prompt"], obj_id=tr["obj_id"], t=t, t_c=t, t_v=t, direction=r["direction"],
+                         t_native=float(r["f"]), duration_s=E.T / E.fps, prompt_norm=norm_noun(tr["prompt"]), neg_type="cn_change", cause="",
+                         noun_key=r["noun_key"], gt_idx=-1, gt_t0=np.nan, gt_t1=np.nan, gt_n_tracks=r["gt_n_tracks"],
+                         ambiguous=float(r["gt_n_tracks"] >= 2), label="normal", **context_at(P, cfg, r["track"], t, r["direction"], E=E)))
+    return rows
+
+
 def main():
     p = parser("pilot: GT-time-conditioned context table")
     p.add_argument("--split", default="dev", choices=["train", "val", "dev"])
@@ -191,7 +263,28 @@ def main():
     use = pos[pos.ref_missing == 0]
     hard, r_h = matched_sample(df[(df.neg_type == "cn_hard") & (df.ref_missing == 0)], use, a.seed)
     easy, r_e = matched_sample(df[(df.neg_type == "cn_easy") & (df.ref_missing == 0)], use, a.seed, unique=["video_id", "noun_key"])
-    out = pd.concat([pos, hard, easy, weak]).sort_values(["video_id", "track", "t", "label"]).reset_index(drop=True)
+    useN = use[use.transition_within_0_5s == 0]
+    cn_jobs, pool = [j for j in jobs if j[1] == "CN"], []
+    for (vid, _, _), res, err in pmap(partial(change_pool, cfg=cfg, raw=a.raw, syn=syn, seed=a.seed, rel_t=(useN.t / useN.duration_s).to_numpy(float)), cn_jobs, a.workers):
+        if err:
+            failed.append(vid); print(f"FAILED {vid}\n{err}", flush=True)
+        else:
+            pool += res
+    pool = pd.DataFrame(pool); pool["model"] = pool.video_id.map(info["model"])
+    sel, short = sample_change(pool, useN, a.seed)
+    chg = []
+    for (vid, _), res, err in pmap(partial(change_rows, cfg=cfg, raw=a.raw), [(v, g.to_dict("records")) for v, g in sel.groupby("video_id")], a.workers):
+        if err:
+            failed.append(vid); print(f"FAILED {vid}\n{err}", flush=True)
+        else:
+            chg += res
+    chg = pd.DataFrame(chg)
+    for c in ("scene", "split", "subset", "model"):
+        chg[c] = chg.video_id.map(info[c])
+    chg["prompt_group"] = chg.prompt_norm.map(lambda n: syn.get(n, n))
+    assert (chg.transition_within_0_5s == 0).all()
+    n_ref = int(chg.ref_missing.sum()); chg = chg[chg.ref_missing == 0]
+    out = pd.concat([pos, hard, easy, chg, weak]).sort_values(["video_id", "track", "t", "label"]).reset_index(drop=True)
     out.insert(0, "row_id", np.arange(len(out)))
     out["kind"] = np.where(out.direction == "vanish", "D", "A")      # bookkeeping; 64 replaces it by one constant
     assert np.isfinite(out.loc[out.ref_missing == 0, ORACLE_FEATURES].to_numpy(float)).all()
@@ -200,8 +293,9 @@ def main():
     ev = sum(len(g) for g in gts.values())
     cnt = dict(expert_events=ev, violations=len(pos), violations_ref_missing=int(pos.ref_missing.sum()), violations_ambiguous=int(pos.ambiguous.sum()),
                available=dict(cn_hard=int((df.neg_type == "cn_hard").sum()), cn_easy=int((df.neg_type == "cn_easy").sum() // 2)),
-               kept=dict(cn_hard=len(hard), cn_easy=len(easy), p_weak=len(weak)), per_positive=dict(cn_hard=r_h, cn_easy=r_e),
-               scenes=dict(violation=int(pos.scene.nunique()), cn_hard=int(hard.scene.nunique()), cn_easy=int(easy.scene.nunique())),
+               kept=dict(cn_hard=len(hard), cn_easy=len(easy), cn_change=len(chg), p_weak=len(weak)), per_positive=dict(cn_hard=r_h, cn_easy=r_e),
+               cn_change=dict(stratum_N_violations=len(useN), pool=len(pool), shortfall=short, dropped_ref_missing=n_ref, per_violation=len(chg) / max(len(useN), 1)),
+               scenes=dict(cn_change=int(chg.scene.nunique()), violation=int(pos.scene.nunique()), cn_hard=int(hard.scene.nunique()), cn_easy=int(easy.scene.nunique())),
                raw_missing=missing, failed=failed, seconds=time.time() - t0, seed=a.seed)
     f.with_name(f"{name}_{a.split}_counts.json").write_text(json.dumps(cnt, indent=1))
     print(json.dumps({k: v for k, v in cnt.items() if k != "raw_missing"}, indent=1))

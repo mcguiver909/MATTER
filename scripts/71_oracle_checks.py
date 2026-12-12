@@ -14,7 +14,7 @@ import pandas as pd
 from _common import parser, setup, md_table  # noqa: E402
 from matter.config import work_dir  # noqa: E402
 from matter.context import ORACLE_MISSING_BITS  # noqa: E402
-from matter.pilot import PilotModel, auroc  # noqa: E402
+from matter.pilot import PilotModel, auroc, stratum_mask, ORACLE_STRATA  # noqa: E402
 
 
 def oof_auroc(d: pd.DataFrame, feats: list[str], folds: int = 5, seed: int = 0) -> float:
@@ -43,7 +43,7 @@ def main():
     viol = df.label == "violation"
     L = ["# GT-time-conditioned table: shortcut and control checks", "", f"rows without a reference frame (dropped): {n_drop}", "",
          "| rows | n | scenes | transition within 0.5 s | no_transition (+-1 s) | ambiguous |", "|---|---|---|---|---|---|"]
-    groups = {"violation": viol, **{t: df.neg_type == t for t in ("cn_hard", "cn_easy", "p_weak")}}
+    groups = {"violation": viol, **{t: df.neg_type == t for t in ("cn_hard", "cn_change", "cn_easy", "p_weak")}}
     for k, m in groups.items():
         d = df[m]
         L.append(f"| {k} | {len(d)} | {d.scene.nunique()} | {d.transition_within_0_5s.mean():.3f} | {d.no_transition.mean():.3f} | {d.ambiguous.mean():.3f} |")
@@ -57,13 +57,24 @@ def main():
                  generator=oof_auroc(d, gens), time=auroc(y, d.t), grid=auroc(y, d.frame_grid), area=auroc(y, d.area_ref), same=auroc(y, d.n_same_noun_alive))
         res[t] = r
         L.append(f"| {t} | " + " | ".join(f"{x:.3f}" for x in r.values()) + " |")
-    tr = df.transition_within_0_5s == 1
-    L += ["", "## inside the transition strata", "| stratum | violations | controls | missing bits AUROC | t* AUROC | area_ref AUROC |", "|---|---|---|---|---|---|"]
-    for name, m, t in (("transition (vs cn_hard)", tr, "cn_hard"), ("no transition (vs cn_easy)", ~tr, "cn_easy")):
-        d = df[m & (viol | (df.neg_type == t))].reset_index(drop=True); y = d.label.values == "violation"
-        res["stratum_" + t] = dict(n_viol=int(y.sum()), n_ctrl=int((~y).sum()), missing=oof_auroc(d, ORACLE_MISSING_BITS), time=auroc(y, d.t), area=auroc(y, d.area_ref))
-        r = res["stratum_" + t]
-        L.append(f"| {name} | {r['n_viol']} | {r['n_ctrl']} | {r['missing']:.3f} | {r['time']:.3f} | {r['area']:.3f} |")
+    df["is_vanish"] = df.dir_v
+    L += ["", "## inside the transition strata (MAIN comparison: T = transition within +-0.5 s vs cn_hard, N = no transition vs cn_change; Neasy = N vs cn_easy)",
+          "`transition +-0.5 s` is the stratifying variable: 0.5 = the 0.913 shortcut is gone. area_ratio / box_jump: 0.5 expected in N by construction.", "",
+          "| stratum | violations (scenes) | controls (scenes) | transition +-0.5 s | no_transition +-1 s | missing bits | direction, run / gap length | direction | generator | t* | area_ref | n_same_noun_alive | area_ratio_post_pre | box_jump |",
+          "|" + "---|" * 14]
+    for name in ORACLE_STRATA:
+        d = df[stratum_mask(df, name)].reset_index(drop=True); y = d.label.values == "violation"
+        r = dict(transition=auroc(y, d.transition_within_0_5s), no_transition_1s=auroc(y, d.no_transition), missing=oof_auroc(d, ORACLE_MISSING_BITS),
+                 type_len=oof_auroc(d, ["is_vanish", "run_len_ref_s", "gap_len_ref_s"]), direction=oof_auroc(d, ["dir_v"]), generator=oof_auroc(d, gens),
+                 time=auroc(y, d.t), area=auroc(y, d.area_ref), same=auroc(y, d.n_same_noun_alive), area_ratio=auroc(y, d.area_ratio_post_pre), box_jump=auroc(y, d.box_jump))
+        res["stratum_" + name] = dict(n_viol=int(y.sum()), n_ctrl=int((~y).sum()), **r)
+        L.append(f"| {name} | {int(y.sum())} ({d[y].scene.nunique()}) | {int((~y).sum())} ({d[~y].scene.nunique()}) | " + " | ".join(f"{x:.3f}" for x in r.values()) + " |")
+    L += ["", "## stratum N: how much changes at all (what cn_change was matched to)",
+          "| rows | area_missing | area_ratio q10 / q25 / q50 / q75 / q90 | box_missing | share box_jump = 0 | box_jump q90 |", "|---|---|---|---|---|---|"]
+    n0 = df.transition_within_0_5s == 0
+    for name, m in (("violation", n0 & viol), ("cn_change", df.neg_type == "cn_change"), ("cn_easy", n0 & (df.neg_type == "cn_easy"))):
+        d = df[m]; q = d.loc[d.area_missing == 0, "area_ratio_post_pre"].quantile([.1, .25, .5, .75, .9]); bj = d.loc[d.box_missing == 0, "box_jump"]
+        L.append(f"| {name} | {d.area_missing.mean():.3f} | " + " / ".join(f"{x:.3f}" for x in q) + f" | {d.box_missing.mean():.3f} | {(bj < 1e-6).mean():.3f} | {bj.quantile(.9):.4f} |")
     L += ["", "## distance from t* to the nearest visibility change is 0 by construction for cn_hard (base table only)", "Violations with a transition have expert times that are off by up to 0.5 s, so inside the "
           "transition stratum the windows of the two classes are not aligned in the same way. `oracle_matched` (70 --matched) gives the controls the same misalignment."]
     for col in ("model", "split"):

@@ -304,24 +304,25 @@ def cn_normal(df: pd.DataFrame) -> np.ndarray:
     return m & (df.neg_type.values == "cn_hard") if "neg_type" in df else m
 
 
+# transition strata of the GT-time-conditioned tables: the MAIN results (decision 2026-12-12, before any model was run).
+# T = rows with a visibility change within +-0.5 s of t*, N = rows without one; the transition itself is constant inside each.
+ORACLE_STRATA = {"T": (1, "cn_hard"), "N": (0, "cn_change"), "Neasy": (0, "cn_easy")}
+
+
+def stratum_mask(df: pd.DataFrame, name: str) -> np.ndarray:
+    tr_, nt = ORACLE_STRATA[name]
+    return (df.transition_within_0_5s.values == tr_) & ((df.label.values == "violation") | (df.neg_type.values == nt))
+
+
 def oracle_metrics(df: pd.DataFrame, s: np.ndarray) -> dict:
-    """GT-time-conditioned extras: AUROC against each control type, and AUROC with the visibility transition held
-    fixed (transition_within_0_5s = 1: violations vs cn_hard rows; = 0: violations vs cn_easy rows without a
-    transition; auroc_transition_matched = the two strata pooled by their number of violation/normal pairs)."""
+    """AUROC / AP inside each transition stratum (main results), and vs the weak negatives (p_weak, all violations)."""
     viol, out = df.label.values == "violation", {}
-    for nt in ("cn_easy", "p_weak"):
-        m = viol | (df.neg_type.values == nt)
-        out[f"auroc_viol_vs_{nt}"] = auroc(viol[m], s[m])
-        out[f"n_{nt}"] = int((df.neg_type.values == nt).sum())
-    num = den = 0.0
-    for tr_, nt in ((1, "cn_hard"), (0, "cn_easy")):
-        st = df.transition_within_0_5s.values == tr_
-        m = st & (viol | (df.neg_type.values == nt))
-        a, w = auroc(viol[m], s[m]), float((viol & m).sum() * (~viol & m).sum())
-        out[f"auroc_transition{tr_}"], out[f"n_viol_transition{tr_}"] = a, int((viol & st).sum())
-        if np.isfinite(a):
-            num, den = num + a * w, den + w
-    out["auroc_transition_matched"] = num / den if den else float("nan")
+    for name in ORACLE_STRATA:
+        m = stratum_mask(df, name)
+        out[f"auroc_{name}"], out[f"ap_{name}"] = auroc(viol[m], s[m]), ap(viol[m], s[m])
+        out[f"n_viol_{name}"], out[f"n_ctrl_{name}"] = int((viol & m).sum()), int((~viol & m).sum())
+    m = viol | (df.neg_type.values == "p_weak")
+    out["auroc_viol_vs_p_weak"] = auroc(viol[m], s[m])
     return out
 
 

@@ -30,7 +30,7 @@ from matter.context import (FEATURES, GROUPS, MISSING_BITS, gt_all_patterns, ORA
 from matter.eval.rave import load_synonyms  # noqa: E402
 from matter.pilot import (PilotModel, HISTORY, rule_v1b, auroc, ap, brier_ece, tau_fp_per_video, candidate_metrics,  # noqa: E402
                           event_metrics, scene_bootstrap, shuffle_groups, write_log, _sigmoid, SOURCE,
-                          evidence_reliability, selective_metrics, FEATURE_SETS, DINO_FEATURES, tau_inner_oof,
+                          evidence_reliability, selective_metrics, ORACLE_STRATA, stratum_mask, FEATURE_SETS, DINO_FEATURES, tau_inner_oof,
                           paired_scene_bootstrap, oracle_metrics, cn_normal, ORACLE_FEATURE_SETS)
 
 # M0 rule_v1b | M1 history_only | M2 videomae_window (needs results/m0_sw_dev.csv from 45 --all) | M3 supervised / mlp
@@ -52,11 +52,15 @@ PAIRS = [("supervised", "rule_v1b"), ("supervised", "type_len_only"), ("supervis
 # derived from the expert statement there and must not be an input), no event-level detection metrics
 LABEL_RULE = "match_gt_v2_one_rep"
 ORACLE_MODELS = ["history_only", "diag_gauss", "shrink_gauss", "gmm", "supervised", "mlp", "supervised_vis",
-                 "supervised_history", "missing_only"]
+                 "supervised_history", "missing_only", "type_len_only"]
 ORACLE_PAIRS = [("supervised", "supervised_vis"), ("supervised", "supervised_history"), ("supervised", "missing_only"),
-                ("supervised", "shrink_gauss"), ("mlp", "supervised"), ("mlp", "supervised_vis")]
+                ("supervised", "type_len_only"), ("supervised", "shrink_gauss"), ("mlp", "supervised"), ("mlp", "supervised_vis")]
+# type_len_only on the oracle tables is a nuisance baseline, not a context model: it may see the direction (label information)
+# so that it bounds what the event type and the run / gap lengths alone can explain
+ORACLE_TYPE_LEN = ["is_vanish", "run_len_ref_s", "gap_len_ref_s"]
+STRATUM_METRICS = ["auroc_T", "ap_T", "auroc_N", "ap_N", "auroc_Neasy", "ap_Neasy", "auroc_viol_vs_p_weak"]
 LABEL_COLS = ["gt_idx", "gt_t0", "gt_t1", "direction", "gt_n_tracks", "ambiguous", "neg_type",
-              "transition_within_0_5s", "transition_offset_s", "ref_offset_s", "duration_s", "noun_key", "ref_missing", "cause", "label"]      # never model inputs
+              "transition_within_0_5s", "transition_offset_s", "ref_offset_s", "duration_s", "noun_key", "is_vanish", "run_len_ref_s", "gap_len_ref_s", "end_censored", "ref_missing", "cause", "label"]      # never model inputs
 CTX = dict(table="candidates", feats=FEATURES, groups=GROUPS, bits=MISSING_BITS, history=HISTORY, sets=FEATURE_SETS)
 
 
@@ -80,7 +84,7 @@ def feats_for(name):
     if name == "missing_only":
         return CTX["bits"]
     if name == "type_len_only":
-        return ["is_D", "is_A", "is_R", "run_len_pre", "gap_len"]
+        return ORACLE_TYPE_LEN if CTX["table"].startswith("oracle") else ["is_D", "is_A", "is_R", "run_len_pre", "gap_len"]
     return CTX["feats"]
 
 
@@ -159,6 +163,7 @@ def main():
     if ORC:
         print(f"rows without a usable reference frame, dropped: {df.ref_missing.eq(1).groupby(df.label).sum().to_dict()}")
         df = df[df.ref_missing == 0].reset_index(drop=True)
+        df["is_vanish"] = (df.direction == "vanish").astype(float)
         df["kind"] = "O"                            # one type for the per-type density models: direction is label information
     assert not (df.split == "test").any()
     # every dev video (also those without candidates): denominators for FP/video and event recall (I-11, I-12)
@@ -216,6 +221,9 @@ def main():
     assert df.scene.isin(set(V.scene)).all()
     ev = (lambda *x, **k: {}) if ORC else event_metrics     # no event-level detection on the GT-time-conditioned table
     fold_of = np.full(len(df), -1)
+
+    def metrics(d, s_, tau_):
+        return {**candidate_metrics(d, s_, tau_), **(oracle_metrics(d, s_) if ORC else {})}
     seeds = [int(s) for s in a.seeds.split(",")]
     rows, abl_rows = [], []
     oof = {m: np.full(len(df), np.nan) for m in models}
@@ -280,7 +288,7 @@ def main():
                         s7 = m7.score(va)
                         oof_abl.setdefault((name, f"set_{fs_name}"), np.full(len(df), np.nan))[va_m] = s7
                         tau7 = tau_fp_per_video(m7.score(cn_tr), cn_tr.video_id.values, 0.1, n_videos=n_cn_tr)   # ablations: in-sample tau (cost), flagged
-                        abl_rows.append(dict(fold=k, model=name, ablation=f"set_{fs_name}", tau_method="train_in_sample", **candidate_metrics(va, s7, tau7),
+                        abl_rows.append(dict(fold=k, model=name, ablation=f"set_{fs_name}", tau_method="train_in_sample", **metrics(va, s7, tau7),
                                              **ev(va, s7, tau7, gts_va, None, syn=SYN, n_videos=n_vid_va)))
                 # --- ablations on the two main learned models
                 if name in ("shrink_gauss", "supervised", "mlp") and seed == seeds[0]:
@@ -291,29 +299,29 @@ def main():
                         m6 = PilotModel(name, feats, seed=seed).fit(tr, tr.label.values)
                         s6 = m6.score(va)
                         tau6 = tau_fp_per_video(m6.score(cn_tr), cn_tr.video_id.values, 0.1, n_videos=n_cn_tr)
-                        abl_rows.append(dict(fold=k, model=name, ablation=f"minus_src_{src}", **candidate_metrics(va, s6, tau6)))
+                        abl_rows.append(dict(fold=k, model=name, ablation=f"minus_src_{src}", **metrics(va, s6, tau6)))
                     for g in groups:
                         feats = [f for f in feats_all if f not in groups[g]]
                         m2 = PilotModel(name, feats, seed=seed).fit(tr, tr.label.values)
                         s2 = m2.score(va)
                         tau2 = tau_fp_per_video(m2.score(cn_tr), cn_tr.video_id.values, 0.1, n_videos=n_cn_tr)
-                        abl_rows.append(dict(fold=k, model=name, ablation=f"minus_{g}", **candidate_metrics(va, s2, tau2),
+                        abl_rows.append(dict(fold=k, model=name, ablation=f"minus_{g}", **metrics(va, s2, tau2),
                                              **ev(va, s2, tau2, gts_va, None, syn=SYN, n_videos=n_vid_va)))
                         oof_abl.setdefault((name, f"minus_{g}"), np.full(len(df), np.nan))[va_m] = s2
                         m3 = PilotModel(name, groups[g], seed=seed).fit(tr, tr.label.values)
                         s3 = m3.score(va)
                         tau3 = tau_fp_per_video(m3.score(cn_tr), cn_tr.video_id.values, 0.1, n_videos=n_cn_tr)
-                        abl_rows.append(dict(fold=k, model=name, ablation=f"only_{g}", **candidate_metrics(va, s3, tau3)))
+                        abl_rows.append(dict(fold=k, model=name, ablation=f"only_{g}", **metrics(va, s3, tau3)))
                     for g in list(groups) + ["all"]:
                         va_sh = shuffle_groups(va, list(groups) if g == "all" else [g], seed=seed, group_map=groups)
                         s4 = m.score(va_sh)
-                        abl_rows.append(dict(fold=k, model=name, ablation=f"shuffle_{g}", **candidate_metrics(va, s4, tau)))
+                        abl_rows.append(dict(fold=k, model=name, ablation=f"shuffle_{g}", **metrics(va, s4, tau)))
                     # learned score + hard gate (v1b ok) ; hard gate alone
                     if ORC:
                         continue
                     ok, _ = rule_v1b(va)
                     s5 = np.where(ok, s_va, s_va.min() - 1)
-                    abl_rows.append(dict(fold=k, model=name, ablation="plus_hard_gate", **candidate_metrics(va, s5, tau),
+                    abl_rows.append(dict(fold=k, model=name, ablation="plus_hard_gate", **metrics(va, s5, tau),
                                          **ev(va, s5, tau, gts_va, None, syn=SYN, n_videos=n_vid_va)))
         print(f"fold {k} done", flush=True)
     R = pd.DataFrame(rows); R.to_csv(res_dir / "models.csv", index=False)
@@ -339,6 +347,10 @@ def main():
         for ty in ("D", "A", "R"):
             mt = df.kind.values == ty
             row[f"mean_{ty}"] = float(np.nanmean(x[mt])) if mt.any() else np.nan
+        if ORC:
+            for st_ in ORACLE_STRATA:
+                ms = stratum_mask(df, st_)
+                row[f"auroc_{st_}"] = auroc(viol[ms], np.nan_to_num(x[ms]))
         frows.append(row)
     pd.DataFrame(frows).to_csv(res_dir / "features.csv", index=False)
     # --- scene bootstrap on OOF scores
@@ -364,7 +376,7 @@ def main():
                ("ap_viol_vs_cn", lambda dd, ss: candidate_metrics(dd, ss, tau)["ap_viol_vs_cn"], {})]
         if ORC:
             fns += [(c, lambda dd, ss, c=c: oracle_metrics(dd, ss)[c], {})
-                    for c in ("auroc_viol_vs_cn_easy", "auroc_viol_vs_p_weak", "auroc_transition1", "auroc_transition0", "auroc_transition_matched")]
+                    for c in STRATUM_METRICS]
         else:
             fns += [(c, lambda dd, ss, c=c: em_scenes(dd, ss, tau)[c], dict(scenes=all_scenes, with_copies=True))
                     for c in ("joint_ap", "temporal_hit_tc")]
@@ -380,7 +392,7 @@ def main():
         fns = [(c, lambda dd, ss, c=c: candidate_metrics(dd, ss, 0.0)[c]) for c in ("auroc_viol_vs_cn", "ap_viol_vs_cn")]
         if ORC:
             fns += [(c, lambda dd, ss, c=c: oracle_metrics(dd, ss)[c])
-                    for c in ("auroc_viol_vs_cn_easy", "auroc_viol_vs_p_weak", "auroc_transition1", "auroc_transition0", "auroc_transition_matched")]
+                    for c in STRATUM_METRICS]
         rows_ = []
         for metric, fn in fns:
             mean, lo, hi, p_le = paired_scene_bootstrap(df, sa, sb, fn, n=a.boot)
@@ -417,8 +429,7 @@ def main():
         other = np.load(res_dir / "_rt.npy")
         rt[name] = dict(max_abs_diff=float(np.max(np.abs(other - ref))), ok=bool(np.allclose(other, ref, atol=1e-6)))
     (res_dir / "roundtrip.json").write_text(json.dumps(rt, indent=1))
-    show = ["auroc_viol_vs_cn", "ap_viol_vs_cn"] + (["auroc_viol_vs_cn_easy", "auroc_viol_vs_p_weak", "auroc_transition1", "auroc_transition0",
-            "auroc_transition_matched"] if ORC else ["joint_ap", "temporal_hit_tc", "fp_per_video_CN"])
+    show = ["auroc_viol_vs_cn", "ap_viol_vs_cn"] + (STRATUM_METRICS if ORC else ["joint_ap", "temporal_hit_tc", "fp_per_video_CN"])
     print(R.groupby("model")[show].mean().round(3).to_string())
     print("roundtrip:", rt)
     print("wrote", res_dir)

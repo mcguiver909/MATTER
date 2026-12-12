@@ -27,6 +27,39 @@ def fmt(x, d=3):
     return "n/a" if x is None or (isinstance(x, float) and not np.isfinite(x)) else f"{x:.{d}f}"
 
 
+def stratum_tables(M, rd):
+    """Main tables of the oracle reports: per model the CI inside each stratum, then the paired contrasts."""
+    L = ["## 3c. MAIN: inside the transition strata (pooled out-of-fold scores, scene bootstrap 95% CI)"]
+    S = M[M.model == "supervised"]
+    L += ["rows: " + "; ".join(f"{s} {int(S[f'n_viol_{s}'].sum())} violations vs {int(S[f'n_ctrl_{s}'].sum())} controls (violations per fold "
+                              + "/".join(str(int(x)) for x in S[f"n_viol_{s}"]) + ")" for s in ("T", "N", "Neasy")), ""]
+    bf, pf = rd / "bootstrap.csv", rd / "paired_bootstrap.csv"
+    if not (bf.exists() and pf.exists() and bf.stat().st_size > 5 and pf.stat().st_size > 5):
+        return L + ["bootstrap not run", ""]
+    ms = [f"{m}_{s}" for s in ("T", "N", "Neasy") for m in ("auroc", "ap")]
+    ci = lambda r, c="mean", sg="": f"{r[c]:{sg}.3f} [{r.lo:{sg}.3f}, {r.hi:{sg}.3f}]"
+    B = pd.read_csv(bf).set_index(["model", "metric"])
+    L += ["| model | " + " | ".join(ms) + " | pooled AUROC (includes the shortcut) |", "|---|" + "---|" * (len(ms) + 1)]
+    for m in M.model.unique():
+        L.append(f"| {m} | " + " | ".join(ci(B.loc[(m, c)]) for c in ms + ["auroc_viol_vs_cn"]) + " |")
+    Q = pd.read_csv(pf); Q = Q[~Q.b.str.contains(":")].set_index(["a", "b", "metric"])
+    L += ["", "Paired differences on the same scene resamples; **bold** = the whole 95% CI is above 0.", "| a - b | " + " | ".join(ms) + " |", "|---|" + "---|" * len(ms)]
+    for a_, b_ in dict.fromkeys((x[0], x[1]) for x in Q.index):
+        cells = [Q.loc[(a_, b_, c)] for c in ms]
+        L.append(f"| {a_} - {b_} | " + " | ".join(f"**{ci(r, 'diff_mean', '+')}**" if r.lo > 0 else ci(r, "diff_mean", "+") for r in cells) + " |")
+    return L + [""]
+
+
+def oracle_verdict(rd):
+    """Go / No-Go of the oracle tables, per stratum (rewritten 2026-12-12 before any model was run on these tables)."""
+    pf = rd / "paired_bootstrap.csv"
+    if not pf.exists() or pf.stat().st_size <= 5:
+        return {}
+    Q = pd.read_csv(pf).set_index(["a", "b", "metric"])
+    return {f"[core] {s}: supervised > {b} (paired 95% CI of the AUROC difference above 0)": bool(Q.loc[("supervised", b, f"auroc_{s}"), "lo"] > 0)
+            for s in ("T", "N") for b in ("supervised_history", "supervised_vis", "missing_only", "type_len_only")}
+
+
 def main():
     p = parser("pilot report")
     p.add_argument("--split", default="dev")
@@ -78,12 +111,16 @@ def main():
         g = M.groupby("model")
         if a.table.startswith("oracle"):
             L += ["Table `oracle` = **GT-time-conditioned verification**: the expert noun selects the track and the expert time t*; no visibility "
-                  "transition is required. `vs_cn` = vs **cn_hard** (real visibility transitions in CN videos). cn_easy = random time on CN tracks, "
-                  "p_weak = same P track >= 2 s from any expert time (weak negative). `transition1/0` = the same comparison inside rows with / "
-                  "without a visibility change within +-0.5 s (cn_hard / cn_easy controls), `transition_matched` = both strata pooled. Heads are "
-                  "trained on violation vs all CN rows (hard + easy).", ""]
-        cols = (["auroc_viol_vs_cn", "ap_viol_vs_cn", "auroc_viol_vs_cn_easy", "auroc_viol_vs_p_weak", "auroc_transition1", "auroc_transition0",
-                 "auroc_transition_matched"] if a.table.startswith("oracle") else []) + ["auroc_viol_vs_cn", "ap_viol_vs_cn", "auroc_viol_vs_normalP", "recall_viol_at_tau", "fp_rate_occlusion_return",
+                  "transition is required. **MAIN RESULTS = inside the transition strata**, because the presence of a visibility change within +-0.5 s alone gives "
+                  "AUROC 0.913 (direction-free) for violation vs cn_hard. `T` = violations with a change vs cn_hard; `N` = violations without one vs cn_change "
+                  "(CN times without a change, matched on generator, direction, area_ratio_post_pre and box_jump); `Neasy` = N vs cn_easy. "
+                  "`auroc_viol_vs_cn` / `ap_viol_vs_cn` and every column derived from them are POOLED over the strata and **include the shortcut** "
+                  "(reference only). p_weak = same P track >= 2 s from any expert time (weak negative). Heads are trained once on violation vs all CN "
+                  "rows (hard + change + easy) and evaluated inside each stratum.",
+                  "In N two of the nine visibility features are matched, so supervised - supervised_vis there asks what context adds BEYOND matched visibility; "
+                  "it must not be read as 'visibility is uninformative'.", ""]
+            L += stratum_tables(M, rd)
+        cols = ([f"{m}_{s}" for s in ("T", "N", "Neasy") for m in ("auroc", "ap")] + ["auroc_viol_vs_p_weak"] if a.table.startswith("oracle") else []) + ["auroc_viol_vs_cn", "ap_viol_vs_cn", "auroc_viol_vs_normalP", "recall_viol_at_tau", "fp_rate_occlusion_return",
                 "fp_rate_exit", "fp_rate_carried", "fp_rate_tracker_miss", "auroc_viol_vs_occlusion_return", "auroc_viol_vs_tracker_miss",
                 "rel_auroc_correct"]
         cols = [c for c in dict.fromkeys(cols) if c in M]
@@ -121,13 +158,14 @@ def main():
         # audit I-16: core criteria on the main learned head (supervised; mlp as comparison), extension criteria apart
         pos_ok = (n_pos is None) or (n_pos >= MIN_POS)
         gen = M.groupby(["model"])["auroc_viol_vs_cn"].mean() if "auroc_viol_vs_cn" in M else pd.Series(dtype=float)
-        verdict["[core] G-A context valid (supervised > type_len_only & missing_only & supervised_history by 0.05)"] = pos_ok and v("supervised", "auroc_viol_vs_cn") > np.nanmax([v(b_, "auroc_viol_vs_cn") for b_ in ("type_len_only", "missing_only", "supervised_history")]) + 0.05
-        if not a.table.startswith("oracle"):
+        if a.table.startswith("oracle"):
+            verdict = oracle_verdict(rd) if pos_ok else {}
+        else:
+            verdict["[core] G-A context valid (supervised > type_len_only & missing_only & supervised_history by 0.05)"] = pos_ok and v("supervised", "auroc_viol_vs_cn") > np.nanmax([v(b_, "auroc_viol_vs_cn") for b_ in ("type_len_only", "missing_only", "supervised_history")]) + 0.05
             verdict["[core] G-D occlusion FP lower than rules at equal tau, recall not lower (supervised)"] = pos_ok and (v("supervised", "fp_rate_occlusion_return") < v("rule_v1b", "fp_rate_occlusion_return")) and (v("supervised", "recall_viol_at_tau") >= v("rule_v1b", "recall_viol_at_tau"))
-        verdict["[core] G-E tracker-miss separable (supervised, within 0.1 of occlusion)"] = pos_ok and v("supervised", "auroc_viol_vs_tracker_miss") >= v("supervised", "auroc_viol_vs_occlusion_return") - 0.1
-        verdict["[core] G-F no missingness shortcut (missing_only < supervised - 0.1)"] = pos_ok and v("missing_only", "auroc_viol_vs_cn") < v("supervised", "auroc_viol_vs_cn") - 0.1
-        verdict["[comparison] G-B density within 0.05 of supervised"] = pos_ok and v("shrink_gauss", "auroc_viol_vs_cn") >= v("supervised", "auroc_viol_vs_cn") - 0.05
-        if not a.table.startswith("oracle"):
+            verdict["[core] G-E tracker-miss separable (supervised, within 0.1 of occlusion)"] = pos_ok and v("supervised", "auroc_viol_vs_tracker_miss") >= v("supervised", "auroc_viol_vs_occlusion_return") - 0.1
+            verdict["[core] G-F no missingness shortcut (missing_only < supervised - 0.1)"] = pos_ok and v("missing_only", "auroc_viol_vs_cn") < v("supervised", "auroc_viol_vs_cn") - 0.1
+            verdict["[comparison] G-B density within 0.05 of supervised"] = pos_ok and v("shrink_gauss", "auroc_viol_vs_cn") >= v("supervised", "auroc_viol_vs_cn") - 0.05
             verdict["[extension] G-C automatic candidate recall >= 0.5"] = v("supervised", "candidate_recall") >= 0.5
         if not pos_ok:
             L += [f"**INSUFFICIENT SAMPLE: {n_pos} violation candidates (< {MIN_POS}). Model numbers above are not performance evidence; "

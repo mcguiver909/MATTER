@@ -409,12 +409,14 @@ def context_at(P: dict, cfg: dict, k: int, t_star_s: float, direction: str = "va
     'appear' = first visible frame at or after t*. At a real run end (t* = first absent frame) / run start (t* = first
     visible frame) this is exactly the reference of candidates_and_context, so STATIC_FEATURES agree.
     ref_missing = 1 (features NaN) if no such frame exists: the object cannot be located, the row is not scorable.
-    Returns ORACLE_FEATURES + bookkeeping (transition_within_0_5s, transition_offset_s, ref_missing, ref_offset_s, end_censored), which are
-    not model inputs."""
+    Returns ORACLE_FEATURES + bookkeeping (transition_within_0_5s, transition_offset_s, ref_missing, ref_offset_s, end_censored,
+    run_len_ref_s / gap_len_ref_s = length of the visible run holding the reference frame and of the next absent run), which
+    are not inputs of the context models."""
     assert direction in ("vanish", "appear")
     E = E or _prepare(P, cfg)
     nan = {f: np.nan for f in ORACLE_FEATURES}
-    book = dict(transition_within_0_5s=np.nan, transition_offset_s=np.nan, ref_missing=1.0, ref_offset_s=np.nan, end_censored=np.nan)
+    book = dict(transition_within_0_5s=np.nan, transition_offset_s=np.nan, ref_missing=1.0, ref_offset_s=np.nan, end_censored=np.nan,
+                run_len_ref_s=np.nan, gap_len_ref_s=np.nan)
     if E is None:
         return {**nan, **book}
     v, tr, T, fps = E.vis[k], E.tracks[k], E.T, E.fps
@@ -434,7 +436,8 @@ def context_at(P: dict, cfg: dict, k: int, t_star_s: float, direction: str = "va
     vis = visibility_at(E, k, t)
     return {**{c: f[c] for c in STATIC_FEATURES}, **{c: vis[c] for c in VIS_FEATURES},
             "transition_within_0_5s": vis["transition_within_0_5s"], "transition_offset_s": vis["transition_offset_s"], "ref_missing": 0.0, "ref_offset_s": (ref_t - t) / fps,
-            "end_censored": float(t + E.wa > T)}
+            "end_censored": float(t + E.wa > T),
+            "run_len_ref_s": f["run_len_pre"], "gap_len_ref_s": f["gap_len"]}
 
 
 # ---------------------------------------------------------------- labels
