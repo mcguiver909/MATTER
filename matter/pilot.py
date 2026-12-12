@@ -2,7 +2,8 @@
 built by scripts/62_pilot_context.py. No test split is ever read: callers pass dev (train+val) tables only.
 
 Models (same candidate set, scene folds):
-  rule_v1b        hard verifier re-implemented from the candidate features (no learning)
+  rule_v1b        v1b-LIKE approximation of the hard verifier, re-implemented from the candidate features (no learning;
+                  not the v1b engine itself, audit I-26)
   history_only    diagonal Gaussian on pre-event history features, CN-train normals only
   v2_cvp          v2 conditional visibility model: L2 logistic p(v_{t+1} | one-step features) on CN-train steps
   diag_gauss / shrink_gauss / gmm   context density p(C | explained, type) on CN-train normals only
@@ -20,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .context import FEATURES, GROUPS, MISSING_BITS, STEP_FEATURES
+from .context import FEATURES, GROUPS, MISSING_BITS, STEP_FEATURES, ORACLE_FEATURES, ORACLE_GROUPS
 
 HISTORY = ["run_len_pre", "speed_pre", "area_ref", "n_same_noun_alive"]
 TYPES = ["D", "A", "R"]
@@ -125,7 +126,8 @@ class PilotModel:
         self.log: list = []
         self.info: dict = {}
 
-    # --- preprocessing: standardize with CN-train stats; NaN -> 0 after standardization (bits carry missingness)
+    # --- preprocessing: NaN -> 0 BEFORE standardisation (bits carry missingness); mean/sd from the first rows seen by
+    # fit (density models: CN normals of the fold-train set; supervised heads: all their training rows), audit I-27
     def _X(self, df):
         X = df[self.features].to_numpy(np.float64)
         X = np.nan_to_num(X, nan=0.0)
@@ -182,12 +184,12 @@ class PilotModel:
         if self.coef is not None:
             return X @ self.coef + self.intercept
         s = np.zeros(len(df))
-        for i, ty in enumerate(df.kind.values):
-            g = self.per_type.get(ty, self.per_type.get("*"))
-            key = ty if ty in self.per_type else "*"
-            val = float(g.nll(X[i:i + 1])[0])
+        keys = np.array([ty if ty in self.per_type else "*" for ty in df.kind.values], object)
+        for key in set(keys):
+            m = keys == key
+            val = self.per_type[key].nll(X[m])
             med, mad = self.cal[key]
-            s[i] = (val - med) / mad if calibrated else val
+            s[m] = (val - med) / mad if calibrated else val
         return s
 
     def _score_cvp(self, df, step):
@@ -211,7 +213,7 @@ class PilotModel:
     # --- persistence
     def save(self, path: Path, extra: dict | None = None):
         import joblib
-        d = dict(name=self.name, features=self.features, seed=self.seed, C=self.C, mean=self.mean, sd=self.sd,
+        d = dict(name=self.name, features=self.features, seed=self.seed, C=self.C, normal_set=self.normal_set, mean=self.mean, sd=self.sd,
                  per_type={k: g.state() for k, g in self.per_type.items()}, coef=self.coef, intercept=self.intercept,
                  cal=self.cal, info=self.info, log=self.log, extra=extra or {})
         joblib.dump(d, path)
@@ -220,7 +222,8 @@ class PilotModel:
     def load(cls, path: Path):
         import joblib
         d = joblib.load(path)
-        m = cls(d["name"], d["features"], d["seed"], d["C"])
+        m = cls(d["name"], d["features"], d["seed"], d["C"], d.get("normal_set", "cn"))
+        m.extra = d.get("extra", {})
         m.mean, m.sd, m.coef, m.intercept, m.cal, m.info, m.log = d["mean"], d["sd"], d["coef"], d["intercept"], d["cal"], d["info"], d["log"]
         for k, st in d["per_type"].items():
             g = Gauss(st["kind"])
@@ -294,10 +297,38 @@ def tau_inner_oof(make_fit, tr: pd.DataFrame, fp_per_video: float = 0.1, k: int 
     return tau_fp_per_video(np.concatenate(pooled), np.concatenate(pooled_vid), fp_per_video, n_videos=n_vid)
 
 
+def cn_normal(df: pd.DataFrame) -> np.ndarray:
+    """The normal class of the core metrics: CN-video normals; on the oracle table only its hard controls (real
+    visibility transitions, neg_type cn_hard). cn_easy / p_weak are reported apart (oracle_metrics)."""
+    m = (df.label.values == "normal") & (df.subset.values == "CN")
+    return m & (df.neg_type.values == "cn_hard") if "neg_type" in df else m
+
+
+def oracle_metrics(df: pd.DataFrame, s: np.ndarray) -> dict:
+    """GT-time-conditioned extras: AUROC against each control type, and AUROC with the visibility transition held
+    fixed (transition_within_0_5s = 1: violations vs cn_hard rows; = 0: violations vs cn_easy rows without a
+    transition; auroc_transition_matched = the two strata pooled by their number of violation/normal pairs)."""
+    viol, out = df.label.values == "violation", {}
+    for nt in ("cn_easy", "p_weak"):
+        m = viol | (df.neg_type.values == nt)
+        out[f"auroc_viol_vs_{nt}"] = auroc(viol[m], s[m])
+        out[f"n_{nt}"] = int((df.neg_type.values == nt).sum())
+    num = den = 0.0
+    for tr_, nt in ((1, "cn_hard"), (0, "cn_easy")):
+        st = df.transition_within_0_5s.values == tr_
+        m = st & (viol | (df.neg_type.values == nt))
+        a, w = auroc(viol[m], s[m]), float((viol & m).sum() * (~viol & m).sum())
+        out[f"auroc_transition{tr_}"], out[f"n_viol_transition{tr_}"] = a, int((viol & st).sum())
+        if np.isfinite(a):
+            num, den = num + a * w, den + w
+    out["auroc_transition_matched"] = num / den if den else float("nan")
+    return out
+
+
 def candidate_metrics(df: pd.DataFrame, s: np.ndarray, tau: float) -> dict:
     lab = df.label.values
     out = {}
-    viol, norm_cn = lab == "violation", (lab == "normal") & (df.subset.values == "CN")
+    viol, norm_cn = lab == "violation", cn_normal(df)
     norm_p = (lab == "normal") & (df.subset.values != "CN")
     out["n_violation"], out["n_normal_cn"], out["n_normal_p"], out["n_unknown"] = int(viol.sum()), int(norm_cn.sum()), int(norm_p.sum()), int((lab == "unknown").sum())
     m = viol | norm_cn
@@ -362,7 +393,7 @@ def event_metrics(df: pd.DataFrame, s: np.ndarray, tau: float, gts: dict, V: pd.
             hits += hit; hits_tv += hit_tv
             if top.score > tau:
                 cond_n += 1; cond_h += hit
-    n_v = max(len(vids_gt), 1)
+    n_v = max(sum(bool(g) for g in gts.values()), 1)      # a GT video without candidates is a miss (cf. I-12)
     out["object_coverage"] = cov / max(n_gt, 1)
     out["candidate_recall"] = crec / max(n_gt, 1)
     out["temporal_hit_tc"] = hits / n_v
@@ -396,17 +427,24 @@ def paired_scene_bootstrap(df: pd.DataFrame, s_a: np.ndarray, s_b: np.ndarray, f
     return (float(vals.mean()), float(np.percentile(vals, 2.5)), float(np.percentile(vals, 97.5)), float((vals <= 0).mean()))
 
 
-def scene_bootstrap(df: pd.DataFrame, s: np.ndarray, fn, n=500, seed=0):
-    """fn(df_sub, s_sub) -> float; resample scenes with replacement."""
+def scene_bootstrap(df: pd.DataFrame, s: np.ndarray, fn, n=500, seed=0, scenes=None, with_copies=False):
+    """fn(df_sub, s_sub) -> float; resample scenes with replacement. scenes: all evaluated scenes (also those without
+    candidates). with_copies: repeated scenes get distinct video ids '<id>#<copy>' and df_sub.attrs['picks'] lists the
+    drawn scenes, so event-level metrics do not count a repeated violation as a duplicate false positive."""
     rng = np.random.default_rng(seed)
-    scenes = df.scene.unique()
+    scenes = df.scene.unique() if scenes is None else np.asarray(scenes)
     idx_by = {sc: np.where(df.scene.values == sc)[0] for sc in scenes}
     vals = []
     for _ in range(n):
         pick = rng.choice(scenes, len(scenes), replace=True)
         idx = np.concatenate([idx_by[p] for p in pick])
+        dd = df.iloc[idx]
+        if with_copies:                                   # a scene drawn twice = two different sets of videos
+            copy = np.repeat(np.arange(len(pick)), [len(idx_by[p]) for p in pick])
+            dd = dd.assign(video_id=[f"{v}#{c}" for v, c in zip(dd.video_id.values, copy)])
+            dd.attrs["picks"] = list(pick)
         try:
-            vals.append(fn(df.iloc[idx], s[idx]))
+            vals.append(fn(dd, s[idx]))
         except Exception:
             continue
     vals = np.array([v for v in vals if np.isfinite(v)])
@@ -414,11 +452,11 @@ def scene_bootstrap(df: pd.DataFrame, s: np.ndarray, fn, n=500, seed=0):
 
 
 # ---------------------------------------------------------------- shuffle control
-def shuffle_groups(df: pd.DataFrame, groups: list[str], seed=0) -> pd.DataFrame:
+def shuffle_groups(df: pd.DataFrame, groups: list[str], seed=0, group_map: dict | None = None) -> pd.DataFrame:
     """Permute the columns of the given context groups across candidates within strata (kind x generator)."""
     rng = np.random.default_rng(seed)
     out = df.copy()
-    cols = [f for g in groups for f in GROUPS[g]]
+    cols = [f for g in groups for f in (group_map or GROUPS)[g]]
     for (_, _), idx in df.groupby(["kind", "model"]).indices.items():
         perm = rng.permutation(idx)
         out.iloc[idx, [out.columns.get_loc(c) for c in cols]] = df.iloc[perm][cols].to_numpy()
@@ -452,6 +490,12 @@ FEATURE_SETS = {"base35": BASE35, "base+raft": FEATURES, "base+dino": BASE35 + D
                 "base+raft+dino": FEATURES + DINO_FEATURES}
 
 
+# the same four sets on the GT-time-conditioned table (its own feature schema)
+_ORACLE_BASE = [f for f in ORACLE_FEATURES if f not in SOURCE["raft"]]
+ORACLE_FEATURE_SETS = {"base": _ORACLE_BASE, "base+raft": ORACLE_FEATURES, "base+dino": _ORACLE_BASE + DINO_FEATURES,
+                       "base+raft+dino": ORACLE_FEATURES + DINO_FEATURES}
+
+
 class MLPHead:
     """One hidden layer (32, GELU), BCE with class weights, AdamW, early stop on inner-val BCE (10% of training
     scenes). Logs per-epoch train/val BCE, AUROC. Saves state in the PilotModel dict (weights as numpy)."""
@@ -482,7 +526,7 @@ class MLPHead:
                 tr_bce = float(T.nn.functional.binary_cross_entropy_with_logits(self.net(X).squeeze(-1), y))
                 lv = self.net(Xv).squeeze(-1)
                 va_bce = float(T.nn.functional.binary_cross_entropy_with_logits(lv, yv)) if len(yv) else np.nan
-            self.log.append(dict(epoch=ep, objective_train=float(loss), common_train=tr_bce, common_val=va_bce,
+            self.log.append(dict(epoch=ep, objective_train=float(loss.detach()), common_train=tr_bce, common_val=va_bce,
                                  train_auroc=auroc(y.numpy(), lg.detach().numpy()), val_auroc=auroc(yv.numpy(), lv.numpy()) if len(yv) else np.nan,
                                  grad_norm=gn, param_norm=float(sum(p.norm() ** 2 for p in self.net.parameters()) ** 0.5), lr=self.lr))
             if np.isfinite(va_bce) and va_bce < best - 1e-5:
@@ -511,6 +555,8 @@ class MLPHead:
 
 def _fit_mlp(self: PilotModel, df_train, labels_train):
     keep = np.isin(labels_train, ["violation", "normal"])
+    if self.normal_set == "cn":                          # same negatives as the logistic head (I-07 covered only that one)
+        keep &= (labels_train == "violation") | (df_train.subset.values == "CN")
     d = df_train[keep]
     y = (labels_train[keep] == "violation").astype(float)
     rng = np.random.default_rng(self.seed)
@@ -569,6 +615,12 @@ def evidence_reliability(df: pd.DataFrame) -> np.ndarray:
     # depth counts only when an occluder exists; hand_missing (a video property) is out.
     occ = 1 - df.occluder_missing.values
     depth_ok = np.where(occ == 1, 1 - df.depth_missing.values, 1.0)
+    if "reseg_missing" not in df:
+        # oracle table: re-segmentation and run length are undefined without a transition -> observed share of the
+        # better-covered side of t* instead of run length
+        sup = np.maximum(df.vis_pre_frac.values, df.vis_post_frac.values)
+        return np.mean([depth_ok, 1 - df.flow_missing.values, (df.n_same_noun_alive.values == 0).astype(float),
+                        np.clip(sup / 0.5, 0, 1)], axis=0)
     parts = [depth_ok, 1 - df.reseg_missing.values, 1 - df.flow_missing.values,
              (df.n_same_noun_alive.values == 0).astype(float), np.clip(df.run_len_pre.values / 0.5, 0, 1)]
     return np.mean(parts, axis=0)
@@ -579,7 +631,7 @@ def selective_metrics(df: pd.DataFrame, s: np.ndarray, r: np.ndarray, tau: float
     (error rate at tau among covered labelled candidates)."""
     out = {}
     lab = df.label.values
-    labelled = np.isin(lab, ["violation", "normal"]) & ((lab == "violation") | (df.subset.values == "CN"))
+    labelled = (lab == "violation") | cn_normal(df)
     order = np.argsort(r)
     for q in fractions:
         n_ab = int(q * len(df))

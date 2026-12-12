@@ -167,3 +167,52 @@ def smoke_subset(V, limit: int):
         g["_rr"] = g.groupby("model").cumcount()
         out.append(g.sort_values(["_rr", "model"]).head(max(1, limit // 3)).drop(columns="_rr"))
     return pd.concat(out)
+
+
+def load_raw(cfg, raw: str, video_id: str):
+    """Raw perception cache of one video (None if missing). Read only."""
+    import gzip
+    import pickle
+    f = work_dir(cfg, raw) / f"{video_id}.pkl.gz"
+    if not f.exists():
+        return None
+    with gzip.open(f, "rb") as g:
+        return pickle.load(g)
+
+
+def _quiet(fn_arg):
+    fn, arg = fn_arg
+    import traceback
+    try:
+        return fn(arg), None
+    except Exception:  # noqa: BLE001  one broken video must not stop a full run; the caller reports it
+        return None, traceback.format_exc()
+
+
+def pmap(fn, args: list, workers: int = 1, every: int = 200):
+    """Ordered map over videos, optionally in `workers` processes. Yields (arg, result, error traceback or None)."""
+    t0 = time.time()
+    if workers <= 1:
+        it = map(_quiet, ((fn, x) for x in args))
+        pool = None
+    else:
+        import multiprocessing as mp
+        for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            os.environ[k] = "1"                      # children only (spawn re-reads the environment)
+        pool = mp.get_context("spawn").Pool(workers)
+        it = pool.imap(_quiet, ((fn, x) for x in args), chunksize=4)
+    for i, (x, (res, err)) in enumerate(zip(args, it)):
+        if (i + 1) % every == 0:
+            print(f"{i + 1}/{len(args)} videos, {time.time() - t0:.0f}s", flush=True)
+        yield x, res, err
+    if pool is not None:
+        pool.close()
+        pool.join()
+
+
+def git_commit() -> str:
+    import subprocess
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    except Exception:  # noqa: BLE001
+        return "unknown"

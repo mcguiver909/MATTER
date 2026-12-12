@@ -80,3 +80,53 @@ def test_match_gt_and_steps():
     S = step_table(P, CFG)
     assert S.shape[1] == 4 + len(STEP_FEATURES) and (S[:, 2] >= 0).all()
     assert ((S[:, 2] == 1) & (S[:, 3] == 0)).sum() >= 2            # bowl and cup vanish steps present
+
+
+# ---------------------------------------------------------------- context_at (T08)
+def test_context_at_equals_candidate_row_at_a_transition():
+    from matter.context import context_at, STATIC_FEATURES, TRANSITION_FEATURES, ORACLE_FEATURES
+    assert len(STATIC_FEATURES) == 32 and len(TRANSITION_FEATURES) == 8
+    P = synthetic_raw()
+    n = 0
+    for c in candidates_and_context(P, CFG):
+        if c["kind"] == "R":
+            continue
+        o = context_at(P, CFG, c["track"], c["t"], "vanish" if c["kind"] == "D" else "appear")
+        assert o["ref_missing"] == 0.0 and o["transition_within_0_5s"] == 1.0 and o["no_transition"] == 0.0
+        assert all(np.isfinite(o[f]) for f in ORACLE_FEATURES)
+        for f in STATIC_FEATURES:
+            assert o[f] == c[f], (c["prompt"], c["kind"], f, o[f], c[f])
+        n += 1
+    assert n >= 3
+
+
+def test_context_at_without_transition():
+    from matter.context import context_at, ORACLE_MISSING_BITS
+    P = synthetic_raw()
+    k = next(i for i, t in enumerate(P["tracks"]) if t["prompt"] == "knife")        # visible in every frame
+    for d in ("vanish", "appear"):
+        o = context_at(P, CFG, k, 2.5, d)
+        assert o["no_transition"] == 1.0 and o["transition_within_0_5s"] == 0.0 and o["ref_offset_s"] == 0.0
+        assert o["vis_pre_frac"] == 1.0 and o["vis_post_frac"] == 1.0 and o["absent_after_s"] == 1.0
+        assert o["area_missing"] == 0.0 and o["box_missing"] == 0.0 and o["area_ratio_post_pre"] == 1.0 and o["box_jump"] == 0.0
+        assert o["flow_missing"] == 0.0
+    assert "no_transition" not in ORACLE_MISSING_BITS
+
+
+def test_context_at_reference_frames():
+    from matter.context import context_at
+    P = synthetic_raw()
+    i = {(t["prompt"], t["obj_id"]): j for j, t in enumerate(P["tracks"])}
+    bowl, bowl2 = i[("bowl", "m0")], i[("bowl", "m1")]                               # gone from 20; appears at 30
+    o = context_at(P, CFG, bowl, 24 / FPS, "vanish")                                 # absent at t*: last visible = 19
+    assert o["ref_offset_s"] == (19 - 24) / FPS and o["absent_after_s"] == 0.0
+    o = context_at(P, CFG, bowl2, 26 / FPS, "appear")                                # absent at t*: first visible = 30
+    assert o["ref_offset_s"] == (30 - 26) / FPS
+    assert context_at(P, CFG, bowl, 24 / FPS, "appear")["ref_missing"] == 1.0        # never visible again
+    assert context_at(P, CFG, bowl2, 26 / FPS, "vanish")["ref_missing"] == 1.0       # not visible before
+
+
+def test_end_censored_is_a_separate_column():
+    P = synthetic_raw()
+    c = candidates_and_context(P, CFG)
+    assert "end_censored" not in FEATURES and all("end_censored" in x for x in c)
