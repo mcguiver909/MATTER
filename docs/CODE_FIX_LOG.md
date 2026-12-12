@@ -33,3 +33,24 @@ Append new entries at the bottom. Never rewrite history.
 | new | scripts/64 `--table oracle` | reads `pilot/oracle_<split>.pkl`, writes under `pilot/oracle/` (separate schema/checkpoints) — table itself not yet produced (needs scripts/70) | — |
 
 Open (not fixed): I-17 (blind human sheet + double annotation + κ), I-18 (67 per-fold checkpoints, MLP attribution), I-20 (comotion under camera pan; xfail test), I-24 (checkpoint metadata), I-25 (split file carries test subset labels), I-26/27 (naming/comments), I-29 (end-of-video censoring bit).
+
+## 2026-12-12 (Claude Code on the server, T01-T10)
+
+| ID | file(s) | change | verified by |
+|---|---|---|---|
+| T08 | matter/context.py | `_prepare`, `_context_core`, `visibility_at`, `context_at`; `ORACLE_FEATURES` = 32 static + 9 visibility columns | tests/test_context.py; 312 real rows identical before/after |
+| I-29 | matter/context.py | `end_censored` as a separate column, not a model input | tests/test_context.py |
+| I-11/I-12 (rest) | scripts/64 | folds built from the scenes of all processed videos, not only scenes with candidates | smoke: supervised FP/video 2.78 -> 0.0 |
+| I-07 (rest) | matter/pilot.py | the MLP now applies `normal_set` too | tests/test_oracle_table.py |
+| new | matter/pilot.py `scene_bootstrap` | resampled copies of a scene get their own ids, so they no longer count as duplicate false positives in event metrics | tests |
+| I-24 | matter/pilot.py, scripts/64 | checkpoint metadata: commit, fold scene hash, label rule, tau | roundtrip ok on smoke |
+| I-26/I-27 | matter/pilot.py | comments and names corrected | - |
+| new | matter/context.py | infinite MoGe depth (float16) counts as missing depth (4 of 18,820 candidates, all CN); 62 and 70 rerun | tests/test_context.py; NaN/Inf 0 in audit_smoke_full.md |
+| T04/T05 | scripts/61, 62, _common.py | six-stage funnel, chance level of stage 4, `--workers`, per-video error isolation | full dev run |
+| T09/T10 | scripts/70, 71 (new) | GT-time-conditioned table, `--matched` control table, shortcut checks | full dev run |
+| T11/T12/T14 | scripts/64, 65 | oracle tables, visibility-only model, paired comparisons per control group, fold number in oof_scores.pkl | tests/test_oracle_table.py; full run pending |
+| I-17 | scripts/63, 66 | blind sheet A, 20% sheet B, separate key file, Cohen's kappa | tests/test_human_sheet_blind.py; not yet run on real data |
+| I-18 | scripts/67, matter/pilot.py `contributions` | out-of-fold checkpoint per case, coef x z or gradient x input | not yet run |
+| new | scripts/68, 69b, 72, matter/pilot_viz.py; 69 extended | GT-miss figures, DINO timeline, training curves | not yet run |
+
+Still open: I-20 (xfail), I-25. I-17 and I-18 need a run on real data.
