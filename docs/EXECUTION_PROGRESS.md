@@ -48,3 +48,6 @@
 - 2026-12-12 11:53 · T02 · done · 수정 후 전체 suite 227 passed, 1 xfailed, 실패 0 (580 s) · `pytest -q -p no:cacheprovider tests` · 층화(T09b) 코드 이전 상태
 - 2026-12-12 11:47 · T06 · done · 카드 60장(실패 0), 원본·마스크 프레임 두 줄, 검토 시트 A 60행·B 12행. 대상은 "트랙은 있으나 변화 없음" 465건 중 seed 0 무작위 · `68 --split dev --max 60 --workers 8` · work_v1b/pilot/gt_miss/
 - 2026-12-12 11:55 · T09/T10 · done · 층화: cn_change 1,752행 추가(기존 행은 동일함을 확인), 층 안 전이 AUROC 0.500 · `70`, `70 --matched`, `71` · oracle{,_matched}_dev.pkl, {oracle,oracle_matched}/checks.md, 이전 본은 work_v1b/pilot/before_strata_1212/
+- 2026-12-12 12:08 · T02 · done · 층화 코드 포함 전체 suite 229 passed, 1 xfailed, 실패 0 (678 s)
+- 2026-12-12 12:03 · T11/T12/T14 · running · oracle_matched 완료(E005), 사후 점검 E006 완료. oracle·candidates는 실행 중 · `64 --table ... --folds 5 --boot 300`, `65` · work_v1b/pilot/<table>/results/
+- push 대기: GitHub 인증 실패
