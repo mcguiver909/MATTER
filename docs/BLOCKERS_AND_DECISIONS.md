@@ -8,7 +8,7 @@
 - ~~git push~~ → 2026-12-12 사용자가 허용(아래 "사용자 지시")
 
 ## 사람 주석 대기
-- H1 `gt_miss_review.csv` (68) — 혜진·자연, 20% 이중
+- H1 `work_v1b/pilot/gt_miss/gt_miss_review.csv`(60행) + `gt_miss_review_B.csv`(12행, 20% 이중) — **준비됨, 주석 가능**. 혜진·자연
 - H2 DINO 시계열 유효성 확인 (69b 대표 사례)
 - H3 블라인드 사람 시트 (63 수정판 → 66)
 
@@ -27,6 +27,17 @@
 - 2026-12-12 · 환경 · tabulate가 없음 → 설치하지 않고 `_common.md_table`로 대체
 - 2026-12-12 · git · `data/physion_eval_splits.csv` 삭제 상태는 작업 시작 전부터 있던 것 → 커밋하지 않음
 
+- 2026-12-12 · T10/T11 · **지름길 0.913 → 끊김 유무 층화, 주 결과는 층 안 비교** (사용자 결정, 모델 학습 전)
+  - T층: `transition_within_0_5s`=1인 위반 123행(85 scenes) vs `cn_hard`. N층: 0인 위반 585행(346 scenes) vs 새 대조군 `cn_change` 1,752행(455 scenes, 위반당 2.99). `cn_easy`는 N층의 쉬운 대조군으로 따로 보고
+  - `cn_change`: CN judged 트랙의 ±0.5 s 안에 끊김이 없는 시점. 생성기 × 방향 × area_ratio_post_pre 구간 × box_jump 구간마다 N층 위반 수의 3배를 추출(부족 3행). (영상, 명사)당 최대 3행, 1 s 이상 간격
+  - 층 안 `transition_within_0_5s` AUROC는 T·N 모두 0.500(층 안에서 상수). 모델 입력인 ±1 s `no_transition`도 T 0.500, N 0.481
+  - 주 결과는 층 안 AUROC/AP와 층 안 paired CI(supervised vs supervised_history, supervised_vis, missing_only, type_len_only). 합친 AUROC는 "지름길 포함" 참고값
+  - 주 표는 `oracle_matched`, `oracle`은 민감도 확인용(자율 판단, 결과 보기 전): T층 결측 비트만의 AUROC가 0.603 vs 0.758로 대조군의 시점 어긋남까지 맞춘 쪽이 남은 지름길이 작음. N층 위반·cn_change 행은 두 표가 같음
+  - 모델은 위반 vs CN 전체(hard+change+easy)로 한 번 학습하고 층별로 평가함(자율 판단)
+  - 해석 제한 1: N층은 가시성 특징 2개(area_ratio, box_jump)를 맞췄으므로 supervised − supervised_vis는 "맞춘 가시성 이상의 정보"를 뜻함. "가시성은 쓸모없다"로 읽지 않음
+  - 해석 제한 2: N층 위반은 면적비 중앙값이 1.00이고 box_jump=0이 81%. 트랙에서 변화가 거의 안 보이는 사건이 많아, 이에 맞춘 cn_change도 대부분 변화가 거의 없는 시점임
+  - 남은 불균형: T층 type_len(방향·run/gap 길이) 0.630, t* 0.392, N층 생성기 0.434, area_ref 0.427
+
 ## 사용자 지시 (2026-12-12)
 - push 허용: main에 바로, `--force` 금지, 작은 커밋(메시지에 T-ID), 커밋 전 `git status`로 work*·*.pkl·*.joblib·PNG 제외 확인, 테스트 실패 상태에서는 push 금지
 - 모두 끝나면 마지막 커밋 `DONE: ...`, 막히면 `BLOCKED: <이유>`로 커밋하고 push
@@ -41,4 +52,4 @@
 - **test 9편의 처리 규칙은 미정. freeze 때 정함**
 
 ## 막힌 것
-- (없음)
+- 2026-12-12 · git push · GitHub 인증 실패(`Invalid username or token`). 서버에 저장된 자격 증명이 유효하지 않음. 사용자가 서버에서 다시 로그인하거나 데스크탑에서 push해야 함. 그동안 로컬 main에 커밋만 함

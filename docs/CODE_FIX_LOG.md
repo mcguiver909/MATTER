@@ -54,3 +54,12 @@ Open (not fixed): I-17 (blind human sheet + double annotation + κ), I-18 (67 pe
 | new | scripts/68, 69b, 72, matter/pilot_viz.py; 69 extended | GT-miss figures, DINO timeline, training curves | not yet run |
 
 Still open: I-20 (xfail), I-25. I-17 and I-18 need a run on real data.
+
+## 2026-12-12 (stratification by the visibility transition, user decision, before T11)
+
+| ID | file(s) | change | verified by |
+|---|---|---|---|
+| T09 | scripts/70 | `cn_change` controls for violations without a transition, sampled by generator x direction x area-ratio bin x box-jump bin | tests/test_oracle_table.py `test_cn_change_matches_the_violation_strata`; all earlier rows unchanged |
+| T10 | scripts/71 | checks inside strata T, N and N-easy | `test_strata_hold_the_transition_constant` |
+| T11 | matter/pilot.py, scripts/64, 65 | within-stratum AUROC / AP / paired CI are the main results; pooled AUROC labelled as including the shortcut; Go/No-Go of the oracle tables is per stratum | same test |
+| T11 | matter/context.py, scripts/64 | `type_len_only` for the oracle tables (direction, run and gap length at the reference frame): a nuisance baseline, not an input of the context models | `test_oracle_schema_has_no_label_columns` |

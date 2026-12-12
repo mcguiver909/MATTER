@@ -16,7 +16,7 @@
 | T03 | done | work_v1b/pilot_smoke_1212/ |
 | T04 | done (6단계는 64 candidates 실행 후 채워짐) | work_v1b/pilot/audit_dev.md |
 | T05 | done | work_v1b/pilot/candidates_dev.pkl, steps_dev.npz, timing_dev.json, audit_smoke_full.md |
-| T06 | todo (68 작성됨, 미실행) | |
+| T06 | done (60건, 사람 주석 H1 대기) | work_v1b/pilot/gt_miss/ |
 | T07 | done | BLOCKERS_AND_DECISIONS.md |
 | T08 | done | matter/context.py |
 | T09 | done | work_v1b/pilot/oracle_dev.pkl, oracle_matched_dev.pkl |
@@ -46,3 +46,5 @@
 - 2026-12-12 11:38 · T04 · done · 사건 1,426 → 프롬프트 853 → judged 트랙 741 → ±0.5 s 변화 276 → 후보 277. 4단계 우연 수준은 741건 중 28.9%, 관측 37.2% · `61 --split dev --workers 14` · work_v1b/pilot/audit_dev.md
 - 2026-12-12 11:40 · T05 · done · 점검 A–G 재실행: NaN·Inf 0, 재확인 키 불일치 0/1,371 · `audit_smoke_checks.py --max-videos 200` · work_v1b/pilot/audit_smoke_full.md
 - 2026-12-12 11:53 · T02 · done · 수정 후 전체 suite 227 passed, 1 xfailed, 실패 0 (580 s) · `pytest -q -p no:cacheprovider tests` · 층화(T09b) 코드 이전 상태
+- 2026-12-12 11:47 · T06 · done · 카드 60장(실패 0), 원본·마스크 프레임 두 줄, 검토 시트 A 60행·B 12행. 대상은 "트랙은 있으나 변화 없음" 465건 중 seed 0 무작위 · `68 --split dev --max 60 --workers 8` · work_v1b/pilot/gt_miss/
+- 2026-12-12 11:55 · T09/T10 · done · 층화: cn_change 1,752행 추가(기존 행은 동일함을 확인), 층 안 전이 AUROC 0.500 · `70`, `70 --matched`, `71` · oracle{,_matched}_dev.pkl, {oracle,oracle_matched}/checks.md, 이전 본은 work_v1b/pilot/before_strata_1212/
