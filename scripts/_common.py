@@ -216,3 +216,10 @@ def git_commit() -> str:
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     except Exception:  # noqa: BLE001
         return "unknown"
+
+
+def md_table(d: pd.DataFrame) -> str:
+    """Markdown table with the index as first column (pandas.to_markdown needs the optional package tabulate)."""
+    head = [str(d.index.name or "")] + [str(c) for c in d.columns]
+    rows = [[str(i)] + [str(x) for x in r] for i, r in zip(d.index, d.itertuples(index=False))]
+    return "\n".join("| " + " | ".join(r) + " |" for r in [head, ["---"] * len(head)] + rows)

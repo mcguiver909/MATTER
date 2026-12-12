@@ -30,6 +30,16 @@ RAW_KEYS = ["fps", "n_native", "points", "valid", "flows", "dense_idx", "frame_i
             "frame_shape", "prompts", "recheck", "timing"]
 
 
+def covered_share(times, half: float, dur: float) -> float:
+    """Share of [0, dur] within +-half of any of the times: the probability that a random time is 'near a change'."""
+    tot, end = 0.0, 0.0
+    for t in sorted(times):
+        a, b = max(t - half, end), min(t + half, dur)
+        if b > a:
+            tot += b - a; end = b
+    return tot / dur
+
+
 def one_video(job, cfg, raw, syn):
     """(stats, raw keys, event rows) of one video; None if raw is missing."""
     vid, gts = job
@@ -60,9 +70,10 @@ def one_video(job, cfg, raw, syn):
         near = [tc for (n, k, tc) in changes if k == kind and grp([n]) & grp(gn) and (t0 - 0.5) <= tc <= (t1 + 0.5)]
         anyn = [tc for (n, k, tc) in changes if k == kind and (t0 - 0.5) <= tc <= (t1 + 0.5)]
         tf = min(int(round(t0 * fps)), T - 1)
+        allt = [tc for (n, k, tc) in changes if k == kind and grp([n]) & grp(gn)]
         rows.append(dict(video_id=vid, gt_idx=gi, t0=t0, t1=t1, kind=kind, both_kinds=len(pats) == 2, has_noun=bool(gn),
                          nouns=tuple(sorted(gn)), s2_prompt=bool(grp(gn) & grp(prompts)),
-                         s3_track=bool(grp(gn) & grp(alive)), s4_change=bool(near), other_noun_change=bool(anyn) and not near,
+                         s3_track=bool(grp(gn) & grp(alive)), s4_change=bool(near), chance4=covered_share(allt, 0.5 + (t1 - t0) / 2, T / fps), other_noun_change=bool(anyn) and not near,
                          n_alive=sum(bool(v[tf]) for n, vs in alive.items() if grp([n]) & grp(gn) for v in vs)))
     return st, list(P), rows
 
@@ -148,7 +159,10 @@ def main():
             L.append(f"\n(64 was run on a different candidate table: its val positives sum to {int(M.n_viol_val.sum())})")
     else:
         L.append("| 6 positives per fold in 64 | not run | | |")
-    L += ["", f"- events without an extracted noun (cannot pass stage 2): {pc((~E.has_noun).sum())}",
+    e3 = E[E.s3_track]
+    L += ["", f"- CHANCE level of stage 4: a random time instead of the expert time would lie within +-0.5 s of a same-kind change of the same "
+              f"noun for {100 * e3.chance4.mean():.1f}% of the {len(e3)} tracked events; observed {100 * e3.s4_change.mean():.1f}%",
+          f"- events without an extracted noun (cannot pass stage 2): {pc((~E.has_noun).sum())}",
           f"- instance-ambiguous (>=2 same-noun tracks alive at the expert time): {pc((E.n_alive >= 2).sum())}",
           f"- no change of the expert noun, but another judged noun changes in the window: {pc(E.other_noun_change.sum())}",
           f"- noun tracked but no visibility change (stage 3 - 4, input of 68): {pc((E.s3_track & ~E.s4_change).sum())}; "

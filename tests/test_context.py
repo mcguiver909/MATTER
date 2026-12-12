@@ -130,3 +130,12 @@ def test_end_censored_is_a_separate_column():
     P = synthetic_raw()
     c = candidates_and_context(P, CFG)
     assert "end_censored" not in FEATURES and all("end_censored" in x for x in c)
+
+
+def test_infinite_depth_counts_as_missing():
+    P = synthetic_raw()
+    for p in P["points"]:
+        p[..., 2] = np.inf                                           # float16 overflow of far points in raw
+    d = next(c for c in candidates_and_context(P, CFG) if c["prompt"] == "bowl" and c["kind"] == "D")
+    assert d["depth_missing"] == 1.0 and d["occ3d_depth_diff"] == 0.0
+    assert all(np.isfinite(d[k]) for k in FEATURES)

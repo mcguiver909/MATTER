@@ -133,7 +133,8 @@ def _prepare(P: dict, cfg: dict, W_b: float = 1.0, W_a: float = 1.0, init_s: flo
         v = valid[i] & m
         if v.sum() < 10:
             return None
-        return float(np.median(np.asarray(points[i], np.float32)[..., 2][v]))
+        z = float(np.median(np.asarray(points[i], np.float32)[..., 2][v]))
+        return z if np.isfinite(z) else None                # very far points are stored as float16 inf: not measured
 
     return SimpleNamespace(W_a=W_a, fps=fps, T=T, tracks=tracks, shape=shape, wb=wb, wa=wa, init=init, S_idx=S_idx, vis=vis, hand_idx=hand_idx, stream_idx=stream_idx, cont_idx=cont_idx, by_prompt=by_prompt, recheck=recheck, M=M, G=G, flow_at=flow_at, mask_geo=mask_geo, geo_depth=geo_depth)
 
@@ -395,6 +396,8 @@ def visibility_at(E, k: int, t: int) -> dict:
         return bool((seg[1:] != seg[:-1]).any())
     f["no_transition"] = float(not changes(t - E.wb, t + E.wa))
     f["transition_within_0_5s"] = float(changes(t - h, t + h))          # shortcut check only, never a model input
+    cp = np.where(v[1:] != v[:-1])[0] + 1                               # first frame of each new state
+    f["transition_offset_s"] = float((cp[np.argmin(np.abs(cp - t))] - t) / fps) if len(cp) else np.nan     # idem
     return f
 
 
@@ -406,12 +409,12 @@ def context_at(P: dict, cfg: dict, k: int, t_star_s: float, direction: str = "va
     'appear' = first visible frame at or after t*. At a real run end (t* = first absent frame) / run start (t* = first
     visible frame) this is exactly the reference of candidates_and_context, so STATIC_FEATURES agree.
     ref_missing = 1 (features NaN) if no such frame exists: the object cannot be located, the row is not scorable.
-    Returns ORACLE_FEATURES + bookkeeping (transition_within_0_5s, ref_missing, ref_offset_s, end_censored), which are
+    Returns ORACLE_FEATURES + bookkeeping (transition_within_0_5s, transition_offset_s, ref_missing, ref_offset_s, end_censored), which are
     not model inputs."""
     assert direction in ("vanish", "appear")
     E = E or _prepare(P, cfg)
     nan = {f: np.nan for f in ORACLE_FEATURES}
-    book = dict(transition_within_0_5s=np.nan, ref_missing=1.0, ref_offset_s=np.nan, end_censored=np.nan)
+    book = dict(transition_within_0_5s=np.nan, transition_offset_s=np.nan, ref_missing=1.0, ref_offset_s=np.nan, end_censored=np.nan)
     if E is None:
         return {**nan, **book}
     v, tr, T, fps = E.vis[k], E.tracks[k], E.T, E.fps
@@ -430,7 +433,7 @@ def context_at(P: dict, cfg: dict, k: int, t_star_s: float, direction: str = "va
     f = _context_core(E, k, t, ref_t, tr["masks"][ref_t], tr["box"][ref_t], gap, "D" if direction == "vanish" else "A")
     vis = visibility_at(E, k, t)
     return {**{c: f[c] for c in STATIC_FEATURES}, **{c: vis[c] for c in VIS_FEATURES},
-            "transition_within_0_5s": vis["transition_within_0_5s"], "ref_missing": 0.0, "ref_offset_s": (ref_t - t) / fps,
+            "transition_within_0_5s": vis["transition_within_0_5s"], "transition_offset_s": vis["transition_offset_s"], "ref_missing": 0.0, "ref_offset_s": (ref_t - t) / fps,
             "end_censored": float(t + E.wa > T)}
 
 
